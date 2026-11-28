@@ -11,7 +11,11 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keccak256, hexToBytes, bytesToHex } from '../src/keccak.js';
+import { createRequire } from 'node:module';
+import { normalizeHexData } from './lib/eth.mjs';
+
+const require = createRequire(import.meta.url);
+const { keccak256, hexToBytes, bytesToHex } = require('../src/keccak.js');
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -28,7 +32,7 @@ for (const name of ['PQPayGuardEscrow', 'MockTUSD8']) {
     process.exit(1);
   }
   const meta = JSON.parse(readFileSync(dir, 'utf8'));
-  const bytecode = '0x' + meta.bytecode.object;
+  const bytecode = normalizeHexData(meta.bytecode.object, name + ' creation bytecode');
   const bytes = hexToBytes(bytecode);
   const hash = bytesToHex(keccak256(bytes));
   console.log(

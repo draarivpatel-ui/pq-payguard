@@ -138,6 +138,16 @@ test('COMP 07: educational scope disclosure present in README and UI', () => {
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
   assert.match(readme, /not a security guarantee|educational|testnet only|no post-quantum signatures/i,
     'README must carry the scope disclosure');
+  assert.match(readme, /caller-supplied risk score/i,
+    'README must name the attestation trust boundary');
+  assert.match(readme, /post-selection integrity/i,
+    'README must scope commitment binding to post-selection integrity');
+  assert.match(readme, /not independent oracle verification/i,
+    'README must not imply independent oracle verification');
+  assert.match(readme, /w = 4\/16\/256/,
+    'README must document only the implemented WOTS parameters');
+  assert.doesNotMatch(readme, /w = 4\/16\/64\/256/,
+    'README must not document rejected WOTS parameter w = 64');
   const html = readFileSync(join(ROOT, 'index.html'), 'utf8');
   assert.match(html, /testnet|simulation|not.*guarantee/i,
     'UI must carry the scope disclosure');

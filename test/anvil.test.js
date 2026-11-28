@@ -53,9 +53,6 @@ test('anvil parity: full escrow lifecycle on a real EVM', { timeout: 240000, con
     join(outDir, 'PQPayGuardEscrow.sol', 'PQPayGuardEscrow.json'), 'utf8'));
   const tokenMeta = JSON.parse(readFileSync(
     join(outDir, 'MockTUSD8.sol', 'MockTUSD8.json'), 'utf8'));
-  const escrowBytecode = '0x' + escrowMeta.bytecode.object;
-  const tokenBytecode = '0x' + tokenMeta.bytecode.object;
-
   // 2. spawn anvil on the Aevum chain id and harvest its dev keys
   const anvil = spawn(anvilPath,
     ['--port', String(PORT), '--chain-id', String(CHAIN_ID), '--accounts', '12', '--balance', '10000'],
@@ -82,6 +79,8 @@ test('anvil parity: full escrow lifecycle on a real EVM', { timeout: 240000, con
   assert.ok(keyMap.size >= 12, 'expected 12 anvil keys, got ' + keyMap.size);
 
   const eth = await import('../scripts/lib/eth.mjs');
+  const escrowBytecode = eth.normalizeHexData(escrowMeta.bytecode.object, 'PQPayGuardEscrow creation bytecode');
+  const tokenBytecode = eth.normalizeHexData(tokenMeta.bytecode.object, 'MockTUSD8 creation bytecode');
   const RPC = require('../src/rpc.js');
   const rpc = new eth.JsonRpc(RPC_URL);
 

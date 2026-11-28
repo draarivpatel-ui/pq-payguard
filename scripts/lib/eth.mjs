@@ -256,23 +256,40 @@ export class JsonRpc {
 // ---------------------------------------------------------------------------
 
 /*
+ * Normalize exactly one optional 0x prefix and validate that the remaining
+ * creation bytecode or transaction data is nonempty whole-byte hex. This
+ * deliberately has no odd-nibble padding or malformed-character coercion.
+ */
+export function normalizeHexData(hex, label) {
+  const name = label || 'hex data';
+  if (typeof hex !== 'string') throw new TypeError(name + ' must be a hex string');
+  let body = hex.trim();
+  if (body.startsWith('0x') || body.startsWith('0X')) body = body.slice(2);
+  if (body.length === 0 || body.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(body)) {
+    throw new TypeError(name + ' must be nonempty even-length hex with at most one 0x prefix');
+  }
+  return '0x' + body.toLowerCase();
+}
+
+/*
  * Deploy bytecode with abi encoded constructor args appended. Returns
  * { address, txHash, receipt }.
  */
 export async function deployContract(rpc, privKey, chainId, bytecode, constructorTypes, constructorArgs) {
   const deployer = privateKeyToAddress(privKey);
-  const initData = bytecode + A.encodeArgs(constructorTypes || [], constructorArgs || []);
+  const bytecodeHex = normalizeHexData(bytecode, 'contract creation bytecode');
+  const initData = bytecodeHex.slice(2) + A.encodeArgs(constructorTypes || [], constructorArgs || []);
   const [nonce, gasPrice] = await Promise.all([rpc.nonce(deployer), rpc.gasPrice()]);
   let gasLimit;
   try {
-    gasLimit = await rpc.estimateGas({ from: deployer, data: '0x' + initData.replace(/^0x/, '') });
+    gasLimit = await rpc.estimateGas({ from: deployer, data: '0x' + initData });
     gasLimit = gasLimit + gasLimit / 5n;
   } catch {
     gasLimit = 4_000_000n;
   }
   const signed = await signLegacyTransaction(privKey, {
     nonce, gasPrice, gasLimit, to: null, value: 0n,
-    data: '0x' + initData.replace(/^0x/, ''), chainId
+    data: '0x' + initData, chainId
   });
   const txHash = await rpc.sendRaw(signed.raw);
   const receipt = await rpc.waitForReceipt(txHash);

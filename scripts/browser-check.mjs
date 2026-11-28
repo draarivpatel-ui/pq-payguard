@@ -390,3 +390,4 @@ if (failed.length) {
   failed.forEach((f) => console.log('FAILED: ' + f.name + ' - ' + f.detail));
   process.exit(1);
 }
+process.exit(0);

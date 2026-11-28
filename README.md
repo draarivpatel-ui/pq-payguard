@@ -27,7 +27,9 @@ score to one of four release paths with different security postures:
 The score is not decoration. `createEscrow` recomputes the commitment over
 `chainid`, the contract address, the session, payer, recipient, amount, score,
 attestation hash and deadline, and reverts on any mismatch: a caller cannot
-quietly submit a lower score than the one the attestation was built for.
+quietly change a score after the commitment is fixed.
+This is a consistency proof for caller-supplied inputs, not proof that the
+score itself is true.
 
 ## Architecture
 
@@ -122,7 +124,7 @@ forge test
 # javascript: risk, abi, keccak, commitment, simulator, rpc, signing,
 # hash-signature workbench, attack scenarios, receipts, parity vectors,
 # anvil parity against a real EVM, deploy preflight, the decision
-# pipeline view model, and compliance scans (303 tests)
+# pipeline view model, and compliance scans (304 tests)
 npm test
 
 # compile and print artifact facts
@@ -160,7 +162,7 @@ Alongside the escrow, the page ships a pure-JS post-quantum signature
 workbench (`src/pqsig.js`) so judges can run the cryptographic arguments
 the product is built on:
 
-- **Lamport-256 and WOTS (w = 4/16/64/256)** one-time signatures over the
+- **Lamport-256 and WOTS (w = 4/16/256)** one-time signatures over the
   in-repo Keccak, with detached verification (`wotsPkFromSig` recovers the
   public key from signature plus message, as real XMSS-style verification
   does).
@@ -225,10 +227,17 @@ contract performs no post-quantum signatures.
 - **Commitment binding.** `keccak256(abi.encode(chainid, escrow, sessionId,
   payer, recipient, amount, score, attestationHash, deadline))` must equal the
   submitted `commitmentHash`. Changing any field (including the score) breaks
-  the binding, and the contract recomputes it.
-- **Attestation.** Off chain, the score report is canonicalized and hashed with
-  SHA-256 into `attestationHash`, bound inside the commitment so the
-  supporting evidence cannot be swapped either.
+  the binding, and the contract recomputes it. Because the contract accepts a
+  caller-supplied risk score and caller-supplied attestation hash, this proves
+  post-selection integrity and consistency of those inputs only: once a score
+  and attestation pair is selected, neither side can be swapped without
+  breaking the commitment. It is not independent oracle verification that the
+  risk score reflects reality.
+- **Attestation.** Off chain, the caller's score report is canonicalized and
+  hashed with SHA-256 into `attestationHash`, bound inside the commitment so a
+  later substitution is detectable. There is no trusted signer, oracle,
+  verifier registry, or on-chain evidence check in this demonstration, so the
+  truth of the original report remains outside the contract's trust boundary.
 - **Session policy.** Per-tx cap, cumulative cap, expiry, pause and
   irreversible revocation, all enforced before funds move.
 - **Escape hatch.** The payer can `revokeEscrow` any funded escrow (including
@@ -244,6 +253,11 @@ contract performs no post-quantum signatures.
 - Testnet only. No real funds, no value at risk, nothing issued or promised.
 - The exposure score is a transparent heuristic for demonstration. It is
   **not** a security guarantee, an audit, or a formal risk assessment.
+- The attestation flow is self-attested: any session actor can choose a score,
+  build a matching attestation and commitment, and receive the release path for
+  that chosen score. A production deployment would need a trusted signer,
+  verifier registry, or oracle before the score itself could be treated as
+  independently verified.
 - The contract does not perform post-quantum signatures or PQC verification;
   PQ analysis happens off chain in the scoring module, and the contract
   enforces the *consequence* of the score.

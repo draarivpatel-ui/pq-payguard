@@ -25,7 +25,7 @@ import CH from '../src/chain.js';
 import A from '../src/abi.js';
 import {
   JsonRpc, privateKeyToAddress, isValidPrivateKey,
-  deployContract
+  deployContract, normalizeHexData
 } from './lib/eth.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -79,7 +79,7 @@ if (build.status !== 0) fail('forge build failed; run node scripts/compile.mjs f
 const artifactPath = join(ROOT, 'out', 'PQPayGuardEscrow.sol', 'PQPayGuardEscrow.json');
 if (!existsSync(artifactPath)) fail('missing artifact ' + artifactPath);
 const meta = JSON.parse(readFileSync(artifactPath, 'utf8'));
-const bytecode = '0x' + meta.bytecode.object;
+const bytecode = normalizeHexData(meta.bytecode.object, 'PQPayGuardEscrow creation bytecode');
 
 // ---- deploy -----------------------------------------------------------------
 const tokenAddress = (process.env.QDAY_TUSD8 || CH.TUSD8.address).toLowerCase();

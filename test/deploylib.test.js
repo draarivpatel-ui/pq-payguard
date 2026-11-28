@@ -78,7 +78,7 @@ test('SECP 04: low-s normalisation is applied', async () => {
   }
 });
 
-test('TX 01: EIP-155 legacy signing structure', async () => {
+test('TX 01: EIP-155 legacy signing structure and strict hex data normalization', async () => {
   const priv = 1n;
   const signed = await eth.signLegacyTransaction(priv, {
     nonce: 0n, gasPrice: 1_000_000_000n, gasLimit: 21000n,
@@ -89,6 +89,13 @@ test('TX 01: EIP-155 legacy signing structure', async () => {
   // v must be chainId * 2 + 35 or 36
   const v = 44005n * 2n + 35n;
   assert.ok(signed.v === v || signed.v === v + 1n, 'v ' + signed.v);
+
+  assert.equal(typeof eth.normalizeHexData, 'function');
+  assert.equal(eth.normalizeHexData('0x0A0b', 'test bytecode'), '0x0a0b');
+  assert.equal(eth.normalizeHexData('0A0b', 'test bytecode'), '0x0a0b');
+  for (const bad of ['0x0x0a', '0xabc', '0xzz', '', '0x', null, 5]) {
+    assert.throws(() => eth.normalizeHexData(bad, 'test bytecode'), undefined, String(bad));
+  }
 });
 
 test('TX 02: same input produces identical signature (RFC 6979)', async () => {
