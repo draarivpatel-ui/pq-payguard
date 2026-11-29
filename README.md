@@ -20,7 +20,7 @@ score to one of four release paths with different security postures:
 | Score    | Tier     | Contract behavior                                        |
 | -------- | -------- | -------------------------------------------------------- |
 | 0 - 29   | Low      | Immediate release once the commitment verifies            |
-| 30 - 59  | Medium   | Session-configured timelock; payer can revoke in the window |
+| 30 - 59  | Medium   | Session-configured timelock; like every tier, payer can revoke a funded escrow until `release` |
 | 60 - 84  | High     | Extended timelock plus mandatory guardian co-sign          |
 | 85 - 100 | Critical | Quarantined. `release()` always reverts; payer reclaims    |
 
@@ -87,6 +87,29 @@ Deployed contract: pending testnet deployment. Ready for 1-command deploy
 with a funded testnet wallet; see `deployments/` once live and the runbook
 in `DEMO.md`.
 
+## QDay integration depth
+
+Configured chain 44005 testnet dependencies: the Aevum chain id, RPC,
+explorer, faucet, tQDAY gas and official tUSD8 token. Contract deployment and
+payment execution remain pending until the live deploy run. The deploy path
+uses the chain's EVM interface; no chain-specific account primitive is
+required. Not used yet: ERC-8004, native smart-account sessions, or another
+chain-specific account primitive.
+Browser writes are also roadmap; the current UI keeps writes inside the
+simulator and reads chain state only when asked.
+Roadmap work is to wire live writes through the existing signer and session
+flow, then evaluate ERC-8004 or native smart accounts where they add real
+security rather than relabeling contract-level operator sessions.
+
+## Target use cases
+
+Merchants and automated agents that settle to keys with mixed quantum exposure
+can use the gate to release low-risk payments quickly while delaying,
+co-signing or quarantining higher-risk ones. A treasury operator can delegate
+capped payment creation to an agent without giving that agent unlimited
+withdrawal power. This demo is testnet-only; production use would need trusted
+score attestation and a live key-migration policy.
+
 ## Judging criteria map
 
 1. **Aevum integration.** Purpose-built for chain `44005`: official RPC,
@@ -94,7 +117,7 @@ in `DEMO.md`.
    the escrow settles in the official `tUSD8` test token.
 2. **Working demo.** A live escrow state-machine simulator plus an opt-in RPC
    inspector and EIP-1193 wallet connect, all in a zero-dependency static page.
-3. **Technical quality.** Audited-style Solidity (checks-effects-interactions,
+3. **Technical quality.** Security-patterned Solidity (checks-effects-interactions,
    reentrancy guard, custom errors, strict validation), a hand-rolled
    Keccak-256, secp256k1 and RLP stack in JS, and byte-exact
    off-chain/on-chain commitment parity verified against a real EVM.
@@ -115,16 +138,29 @@ in `DEMO.md`.
 
 ## Quick start
 
-Prerequisites: Node 18+, Foundry (`forge`, `anvil`, `cast`).
+Prerequisites: Node 18+ overall, Foundry (`forge`, `anvil`, `cast`). The
+`node --env-file=.env` deploy command requires Node 20.6+; use the labeled
+shell export fallback below on Node 18+ only when every `QDAY_*` setting is in
+`.env`. Keep all `QDAY_*` settings in one place, either all exported in the
+shell or all in `.env`, because preflight fails split or conflicting settings.
+`.env` accepts only the three supported deployment keys `QDAY_PRIVATE_KEY`,
+`QDAY_TUSD8` and `QDAY_RPC_URL`; every other assignment is rejected. `.env`
+must use strict `KEY=VALUE` lines with no spaces around `=`. Keep unquoted
+values to letters, digits, `_`, `.`, `/`, `:`, `@`, `+` and `-`; otherwise use
+full single quotes. Double quotes are valid only without `$`, backticks,
+backslashes or `!`. Put comments on their own lines. Only spaces, tabs and LF
+line endings are accepted as whitespace. NUL bytes, carriage returns,
+non-breaking spaces and other non-shell whitespace are rejected everywhere,
+including inside quoted values and comments.
 
 ```bash
-# contracts: unit + fuzz + invariant suites (110 tests)
+# contracts: unit + fuzz + invariant suites (114 tests)
 forge test
 
 # javascript: risk, abi, keccak, commitment, simulator, rpc, signing,
 # hash-signature workbench, attack scenarios, receipts, parity vectors,
 # anvil parity against a real EVM, deploy preflight, the decision
-# pipeline view model, and compliance scans (304 tests)
+# pipeline view model, and compliance scans (318 tests)
 npm test
 
 # compile and print artifact facts
@@ -143,18 +179,29 @@ node scripts/browser-check.mjs
 open index.html
 ```
 
+Together the suites total 432 tests (318 JavaScript plus 114 Foundry).
+
 ### Deploy to Aevum testnet
 
 ```bash
-cp .env.example .env        # fill in a dedicated TESTNET-ONLY key
-node scripts/qday-preflight.mjs   # checks env, key, toolchain, live chain
-node scripts/deploy-qday.mjs
+cp .env.example .env        # fill in a dedicated TESTNET-ONLY key when using .env
+# Continue to deploy only if preflight exits 0 / passes.
+if node scripts/qday-preflight.mjs; then   # checks env, key, toolchain, live chain
+  # If every QDAY_* setting is exported in this shell, run:
+  # node scripts/deploy-qday.mjs
+  node --env-file=.env scripts/deploy-qday.mjs   # Node 20.6+, file-only QDAY_* settings
+  # shell export fallback for Node 18+ only when every QDAY_* setting is in .env:
+  # (set -e; set -a; source ./.env; set +a; node scripts/deploy-qday.mjs)
+fi
 ```
 
 The deploy script verifies chain id, gas balance, and the `token()` view after
 deployment, then writes `deployments/qday-testnet.json`. Fund the deployer
 from `https://faucet.qday.info/en` first. The full deploy plus explorer
-source-verification runbook is in `DEMO.md`.
+source-verification runbook is in `DEMO.md`. When manually verifying in a shell,
+pass `"${QDAY_TUSD8:-0x456569838f1d43009A91ebA4263147Afd7233483}"` as the token
+so an exported override matches deploy while the default remains tUSD8; preflight
+prints the exact resolved constructor arguments for file-based settings.
 
 ## Hash-signature workbench
 
@@ -240,6 +287,13 @@ contract performs no post-quantum signatures.
   truth of the original report remains outside the contract's trust boundary.
 - **Session policy.** Per-tx cap, cumulative cap, expiry, pause and
   irreversible revocation, all enforced before funds move.
+- **Operator boundary.** Because this demo is self-attested, an operator can
+  choose a low score and pay itself or another recipient up to the session
+  caps. Caps, expiry, pause and revocation bound that exposure; they do not
+  prove the score.
+- **Guardian separation.** Configure the guardian as a party distinct from the
+  recipient. The contract does not enforce that separation, and a guardian who
+  is also the recipient could co-sign that recipient's own High-tier payment.
 - **Escape hatch.** The payer can `revokeEscrow` any funded escrow (including
   quarantined Critical ones) and gets the tokens back.
 - **Reentrancy.** All state-changing external calls are behind a guard, with

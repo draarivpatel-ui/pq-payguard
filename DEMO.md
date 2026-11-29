@@ -5,13 +5,13 @@ runbook for the Aevum testnet deployment. Nothing here is simulated prose:
 every UI step describes a control that exists on the page today, and every
 command is the one the repo actually ships.
 
-Live demo: <https://aariv.me/pq-payguard/>
+Live demo: <https://aariv.xyz/pq-payguard/>
 Public repo: <https://github.com/draarivpatel-ui/pq-payguard>
 
 ## Deployment status
 
 **Ready for 1-command deploy with the funded testnet wallet.** The contract is
-written, compiled and covered by 110 passing Foundry tests, and the deploy +
+written, compiled and covered by 114 passing Foundry tests, and the deploy +
 verify path is scripted end to end. As of the last update of this file, no
 testnet deployment has been performed yet, so no transaction hashes are
 claimed below. The `Deployment record` table is a template that is filled in
@@ -40,7 +40,7 @@ from the real `deployments/qday-testnet.json` the deploy script writes.
  |           mediumDelay, highDelay, spent, paused, revoked}         |
  |  Escrow  {sessionId, payer, recipient, amount, score, tier,       |
  |           attestationHash, commitmentHash, deadline, status,      |
- |           guardianOk}                                             |
+ |           guardianApproved}                                       |
  |                                                                  |
  |  createSession / setSessionPaused / revokeSession                 |
  |  createEscrow    recompute commitment, pull tUSD8                 |
@@ -84,7 +84,7 @@ One end to end flow, as the challenge requires:
 
 ## Live web demo walkthrough
 
-The page at `https://aariv.me/pq-payguard/` runs entirely client side. It
+The page at `https://aariv.xyz/pq-payguard/` runs entirely client side. It
 reaches the network only when you press `Probe testnet` or `Read on chain`, or
 use the wallet buttons. The walkthrough below touches every judging surface in order.
 
@@ -135,7 +135,7 @@ funded beforehand, hashes kept in a text file for instant pasting.
 | 0:15 - 0:40 | `#score`: rsa-2048 + revealed goes critical, ml-dsa-65 goes low; show hashes recompute | Same payment, different release path, bound before funds move. |
 | 0:40 - 1:10 | `#sim`: create session, fund low escrow, instant release; fund critical, release reverts, payer reclaims | The gate is enforced on chain, shown here branch for branch. |
 | 1:10 - 1:30 | `#attacks`: run all six, pan the verdicts | Replay, forgery, leaf reuse, tampering, drain and bypass, all blocked. |
-| 1:30 - 1:45 | `#verify`: run self tests, show the green table | 35 in-page checks; 414 repo tests total (304 JS + 110 Foundry). |
+| 1:30 - 1:45 | `#verify`: run self tests, show the green table | 35 in-page checks; 432 repo tests total (318 JS + 114 Foundry). |
 | 1:45 - 2:00 | `#network`: probe testnet, show chain id + explorer link | Live RPC on QDay Aevum chain 44005, test tokens only. |
 
 Backup plan if live RPC is slow during the live finalist call: this
@@ -143,30 +143,51 @@ recorded video plus the simulator, which is a branch-exact offline mirror.
 
 ## Testnet deploy runbook (1 command after funding)
 
-Prerequisites: Foundry (`forge`, `cast`), Node 18+, a dedicated
+Prerequisites: Foundry (`forge`, `cast`), Node 18+ overall, a dedicated
 **testnet-only** key (never a real-funds key), and `tQDAY` gas from the
-official faucet.
+official faucet. The `node --env-file=.env` deploy command requires Node 20.6+;
+use the labeled shell export fallback below on Node 18+ only when every
+`QDAY_*` setting is in `.env`. Keep all `QDAY_*` settings in one place, either
+all exported in the shell or all in `.env`, because preflight fails split or
+conflicting settings. `.env` accepts only the three supported deployment keys
+`QDAY_PRIVATE_KEY`, `QDAY_TUSD8` and `QDAY_RPC_URL`; every other assignment is
+rejected. `.env` must use strict `KEY=VALUE` lines with no spaces around `=`.
+Keep unquoted values to letters, digits, `_`, `.`, `/`, `:`, `@`, `+` and `-`;
+otherwise use full single quotes. Double quotes are valid only without `$`,
+backticks, backslashes or `!`. Put comments on their own lines. Only spaces,
+tabs and LF line endings are accepted as whitespace. NUL bytes, carriage
+returns, non-breaking spaces and other non-shell whitespace are rejected
+everywhere, including inside quoted values and comments.
 
 ```bash
 # 1. fund the deployer address at https://faucet.qday.info/en
 
 # 2. configure the key (file is gitignored, placeholders only)
-cp .env.example .env       # then paste the testnet-only key
+cp .env.example .env       # then paste the testnet-only key when using .env
 
 # 3. preflight: env, key, toolchain, live chain id, block, tUSD8, balance
-node scripts/qday-preflight.mjs
+#    Continue to step 4 only if preflight exits 0 / passes.
+if node scripts/qday-preflight.mjs; then
+  # 4. deploy (builds, deploys, verifies token() view, writes the record)
+  #    If every QDAY_* setting is exported in this shell, run:
+  #    node scripts/deploy-qday.mjs
+  #    When every QDAY_* setting is in .env on Node 20.6+:
+  node --env-file=.env scripts/deploy-qday.mjs
 
-# 4. deploy (builds, deploys, verifies token() view, writes the record)
-node scripts/deploy-qday.mjs
+  #    shell export fallback for Node 18+ only when every QDAY_* setting is in .env:
+  #    (set -e; set -a; source ./.env; set +a; node scripts/deploy-qday.mjs)
+fi
 
 # 5. verify contract source on the Blockscout explorer
-#    (the constructor arg is the tUSD8 address ABI encoded, cast computes it)
-forge verify-contract <DEPLOYED_ADDRESS> \
-  contracts/PQPayGuardEscrow.sol:PQPayGuardEscrow \
-  --chain-id 44005 \
-  --verifier blockscout \
-  --verifier-url https://explorer-test.qday.info/api/ \
-  --constructor-args $(cast abi-encode "constructor(address)" 0x456569838f1d43009A91ebA4263147Afd7233483)
+#    If you use .env, run the exact forge verify-contract command printed by
+#    preflight in step 3, replacing <DEPLOYED_ADDRESS> with the deployed
+#    contract address. The printed command embeds the resolved token address,
+#    including a QDAY_TUSD8 override loaded only from .env. Neither the
+#    node --env-file loader nor the fallback subshell exports QDAY_TUSD8 back
+#    into this shell.
+#    Manual cast substitution applies only with the default tUSD8 token, or after
+#    exporting QDAY_TUSD8 in this shell:
+#    cast abi-encode "constructor(address)" "${QDAY_TUSD8:-0x456569838f1d43009A91ebA4263147Afd7233483}"
 ```
 
 `deploy-qday.mjs` checks the chain id, the deployer gas balance and the

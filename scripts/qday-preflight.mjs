@@ -37,33 +37,301 @@ const DEFAULT_TIMEOUT_MS = 8000;
 // env parsing (values are never echoed back into any report)
 // ---------------------------------------------------------------------------
 
+function trimAsciiBlanks(value) {
+  return String(value).replace(/^[ \t]+/, '').replace(/[ \t]+$/, '');
+}
+
+function trimAsciiBlanksEnd(value) {
+  return String(value).replace(/[ \t]+$/, '');
+}
+
+function stripEnvComment(value) {
+  let quote = null;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === '"') quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === '#' && i > 0 && /[ \t]/.test(value[i - 1])) {
+      return trimAsciiBlanksEnd(value.slice(0, i));
+    }
+  }
+  return value;
+}
+
 export function parseEnvText(text) {
   const out = {};
   for (const rawLine of String(text).split(/\r?\n/)) {
-    const line = rawLine.trim();
+    const line = trimAsciiBlanks(rawLine);
     if (!line || line.startsWith('#')) continue;
     const eq = line.indexOf('=');
     if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    let val = line.slice(eq + 1).trim();
+    const key = trimAsciiBlanks(line.slice(0, eq));
+    let val = stripEnvComment(trimAsciiBlanks(line.slice(eq + 1)));
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
     if ((val.startsWith('"') && val.endsWith('"')) ||
         (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
-    } else {
-      const hash = val.indexOf(' #');
-      if (hash !== -1) val = val.slice(0, hash).trim();
     }
     out[key] = val;
   }
   return out;
 }
 
+export const DEPLOYMENT_ENV_KEYS = Object.freeze([
+  'QDAY_PRIVATE_KEY',
+  'QDAY_TUSD8',
+  'QDAY_RPC_URL'
+]);
+const DEPLOYMENT_ENV_KEY_SET = new Set(DEPLOYMENT_ENV_KEYS);
+
+const UNQUOTED_ENV_VALUE = /^[A-Za-z0-9_./:@+-]*$/;
+const NON_SHELL_ENV_WHITESPACE = /[\v\f\u0085\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+
+function whitespaceCodePoint(ch) {
+  return 'U+' + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+}
+
+function strictEnvValueSyntax(value) {
+  if (UNQUOTED_ENV_VALUE.test(value)) return true;
+  if (value.length < 2) return false;
+  const first = value[0];
+  const last = value[value.length - 1];
+  if (first === "'" && last === "'") {
+    return !value.slice(1, -1).includes("'");
+  }
+  if (first === '"' && last === '"') {
+    const inner = value.slice(1, -1);
+    return !inner.includes('"') && !inner.includes('$') && !inner.includes('`') &&
+      !inner.includes('\\') && !inner.includes('!');
+  }
+  return false;
+}
+
+function rawEnvSyntaxErrors(source) {
+  const errors = [];
+  const seen = new Set();
+  let line = 1;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '\n') {
+      line++;
+      continue;
+    }
+    let kind = null;
+    let reason = null;
+    if (ch === '\u0000') {
+      kind = 'nul';
+      reason = 'NUL byte; use LF-only text without NUL bytes';
+    } else if (ch === '\r') {
+      kind = 'cr';
+      reason = 'CR or CRLF line endings; use LF only';
+    } else if (NON_SHELL_ENV_WHITESPACE.test(ch)) {
+      kind = 'whitespace';
+      reason = 'non-shell whitespace ' + whitespaceCodePoint(ch) +
+        '; use only spaces or tabs where shell whitespace is allowed, with LF line endings';
+    }
+    if (kind) {
+      const seenKey = line + ':' + kind;
+      if (!seen.has(seenKey)) {
+        seen.add(seenKey);
+        errors.push({ line, reason });
+      }
+    }
+  }
+  return errors;
+}
+
+export function validateEnvText(text) {
+  const source = String(text);
+  const errors = rawEnvSyntaxErrors(source);
+  const lines = source.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = trimAsciiBlanks(lines[i]);
+    if (!line || line.startsWith('#')) continue;
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+    if (!match) {
+      errors.push({ line: i + 1, reason: 'not a strict KEY=VALUE assignment' });
+    } else if (!DEPLOYMENT_ENV_KEY_SET.has(match[1])) {
+      errors.push({
+        line: i + 1,
+        reason: 'unsupported variable assignment; only QDAY_PRIVATE_KEY, QDAY_TUSD8 and QDAY_RPC_URL are accepted'
+      });
+    } else if (!strictEnvValueSyntax(match[2])) {
+      errors.push({ line: i + 1, reason: 'value is not shell-safe strict KEY=VALUE syntax' });
+    }
+  }
+  return errors;
+}
+
 export function loadEnv(cwd, environ) {
   const envPath = join(cwd, '.env');
-  const fileVars = existsSync(envPath) ? parseEnvText(readFileSync(envPath, 'utf8')) : {};
+  const envText = existsSync(envPath) ? readFileSync(envPath, 'utf8') : null;
+  const envErrors = envText === null ? [] : validateEnvText(envText);
+  let fileVars = {};
+  if (envText !== null) {
+    const badLines = new Set(envErrors.filter((e) => !e.reason.includes('CR or CRLF')).map((e) => e.line));
+    const strictText = envText.split(/\r?\n/)
+      .map((line, i) => badLines.has(i + 1) ? '' : line)
+      .join('\n');
+    fileVars = parseEnvText(strictText);
+  }
   // process environment wins over the file so exported overrides work.
-  return { envPath, fileVars, merged: Object.assign({}, fileVars, environ || {}) };
+  return { envPath, fileVars, envErrors, merged: Object.assign({}, fileVars, environ || {}) };
+}
+
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function hasNonEmptyValue(value) {
+  return value !== undefined && value !== null && String(value).trim() !== '';
+}
+
+function hasPresentValue(value) {
+  return value !== undefined && value !== null && String(value) !== '';
+}
+
+function isWhitespaceOnlyValue(value) {
+  return hasPresentValue(value) && String(value).trim() === '';
+}
+
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+
+function isZeroAddress(value) {
+  return String(value).toLowerCase() === ZERO_ADDRESS;
+}
+
+function validRpcUrl(value) {
+  try {
+    const url = new URL(String(value));
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeRpcUrl(value) {
+  try {
+    const url = new URL(String(value));
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '[redacted-rpc-url]';
+    return url.protocol + '//' + url.host;
+  } catch {
+    return '[redacted-rpc-url]';
+  }
+}
+
+const SAFE_RPC_NETWORK_CODES = new Set([
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EAI_AGAIN',
+  'EPIPE',
+  'ABORT_ERR',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET'
+]);
+
+export class PreflightRpcError extends Error {
+  constructor(kind, metadata) {
+    super('RPC request failed');
+    this.name = 'PreflightRpcError';
+    this.kind = kind;
+    const data = metadata || {};
+    if (Number.isInteger(data.httpStatus)) this.httpStatus = data.httpStatus;
+    if (Number.isInteger(data.jsonRpcCode)) this.jsonRpcCode = data.jsonRpcCode;
+    if (typeof data.networkCode === 'string') this.networkCode = data.networkCode;
+  }
+}
+
+function isAbortOrTimeout(err) {
+  const names = [err && err.name, err && err.cause && err.cause.name];
+  return names.includes('TimeoutError') || names.includes('AbortError');
+}
+
+function allowlistedNetworkCode(err) {
+  for (const networkCode of [err && err.code, err && err.cause && err.cause.code]) {
+    if (typeof networkCode === 'string' && SAFE_RPC_NETWORK_CODES.has(networkCode)) {
+      return networkCode;
+    }
+  }
+  return null;
+}
+
+function classifyPreflightTransportError(err) {
+  if (isAbortOrTimeout(err)) return new PreflightRpcError('timeout');
+  const networkCode = allowlistedNetworkCode(err);
+  if (networkCode !== null) return new PreflightRpcError('network', { networkCode });
+  return new PreflightRpcError('unknown');
+}
+
+function validHttpStatus(value) {
+  return Number.isInteger(value) && value >= 100 && value <= 599;
+}
+
+export function formatSafeRpcError(err) {
+  if (!(err instanceof PreflightRpcError)) return 'RPC request failed';
+  if (err.kind === 'http' && validHttpStatus(err.httpStatus)) {
+    return 'RPC request failed (HTTP ' + err.httpStatus + ')';
+  }
+  if (err.kind === 'jsonrpc' && Number.isInteger(err.jsonRpcCode)) {
+    return 'RPC call failed (JSON-RPC code ' + err.jsonRpcCode + ')';
+  }
+  if (err.kind === 'timeout') return 'RPC request failed (timeout)';
+  if (err.kind === 'network' && SAFE_RPC_NETWORK_CODES.has(err.networkCode)) {
+    return 'RPC request failed (' + err.networkCode + ')';
+  }
+  return 'RPC request failed';
+}
+
+export function checkDeploymentValues(merged) {
+  const problems = [];
+  const rpcUrl = merged.QDAY_RPC_URL;
+  if (isWhitespaceOnlyValue(rpcUrl)) {
+    problems.push('QDAY_RPC_URL is non-empty whitespace; unset it or use a valid http(s) RPC URL');
+  } else if (hasPresentValue(rpcUrl) && !validRpcUrl(rpcUrl)) {
+    problems.push('QDAY_RPC_URL is not a valid http(s) RPC URL');
+  }
+  const token = merged.QDAY_TUSD8;
+  if (isWhitespaceOnlyValue(token)) {
+    problems.push('QDAY_TUSD8 is non-empty whitespace; unset it or use a valid token address');
+  } else if (hasPresentValue(token) && !CH.isValidAddress(String(token))) {
+    problems.push('QDAY_TUSD8 is not a valid 0x token address');
+  } else if (hasPresentValue(token) && isZeroAddress(token)) {
+    problems.push('QDAY_TUSD8 must not be the zero address');
+  }
+  return problems;
+}
+
+export function deploymentEnvSources(fileVars, environ) {
+  const file = fileVars || {};
+  const shell = environ || {};
+  const out = {};
+  for (const name of DEPLOYMENT_ENV_KEYS) {
+    const shellDefined = hasOwn(shell, name);
+    const fileDefined = hasOwn(file, name);
+    const shellValue = shellDefined ? shell[name] : undefined;
+    const fileValue = fileDefined ? file[name] : undefined;
+    const shellSet = shellDefined && hasPresentValue(shellValue);
+    const fileSet = fileDefined && hasPresentValue(fileValue);
+    out[name] = {
+      source: shellDefined ? 'env' : (fileDefined ? '.env' : 'unset'),
+      shellDefined,
+      fileDefined,
+      shellSet,
+      fileSet,
+      conflicts: shellDefined && fileDefined && String(shellValue) !== String(fileValue)
+    };
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -104,36 +372,68 @@ export function checkBinary(name, spawn) {
 
 function timedFetch(fetchImpl, timeoutMs) {
   const base = fetchImpl || fetch;
-  return (url, init) => base(url, Object.assign({}, init, { signal: AbortSignal.timeout(timeoutMs) }));
+  return async (url, init) => {
+    let res;
+    try {
+      res = await base(url, Object.assign({}, init, { signal: AbortSignal.timeout(timeoutMs) }));
+    } catch (err) {
+      throw classifyPreflightTransportError(err);
+    }
+    if (!res || typeof res !== 'object') throw new PreflightRpcError('unknown');
+    if (!res.ok) {
+      throw new PreflightRpcError('http', { httpStatus: res.status });
+    }
+    let payload;
+    try {
+      payload = await res.json();
+    } catch (err) {
+      throw classifyPreflightTransportError(err);
+    }
+    const rpcError = payload && typeof payload === 'object' ? payload.error : null;
+    if (rpcError && typeof rpcError === 'object' && Number.isInteger(rpcError.code)) {
+      throw new PreflightRpcError('jsonrpc', { jsonRpcCode: rpcError.code });
+    }
+    return {
+      ok: res.ok,
+      status: res.status,
+      json: async () => payload
+    };
+  };
 }
 
 export async function probeNetwork(rpcUrl, opts) {
   const o = opts || {};
-  const rpc = new JsonRpc(rpcUrl, { fetch: timedFetch(o.fetchImpl, o.timeoutMs || DEFAULT_TIMEOUT_MS) });
-  const out = { rpcUrl, reachable: false };
+  const rawRpcUrl = String(rpcUrl);
+  const rpc = new JsonRpc(rawRpcUrl, { fetch: timedFetch(o.fetchImpl, o.timeoutMs || DEFAULT_TIMEOUT_MS) });
+  const out = { rpcUrl: sanitizeRpcUrl(rawRpcUrl), reachable: false };
   try {
     out.chainId = await rpc.chainId();
     out.reachable = true;
   } catch (e) {
-    out.error = 'chainId probe failed: ' + (e && e.message ? e.message : String(e));
+    out.error = 'chainId probe failed: ' + formatSafeRpcError(e);
     return out;
   }
   try {
     out.blockNumber = await rpc.blockNumber();
   } catch (e) {
-    out.blockError = e && e.message ? e.message : String(e);
+    out.blockError = formatSafeRpcError(e);
   }
-  try {
-    const raw = await rpc.ethCall(CH.TUSD8.address, A.encodeCall(CH.TOKEN_ABI.decimals, []));
-    out.tusd8Decimals = Number(A.decodeArgs(['uint8'], raw)[0]);
-  } catch (e) {
-    out.tusd8Error = e && e.message ? e.message : String(e);
+  if (o.tokenAddress === null) {
+    out.tokenSkipped = true;
+  } else {
+    try {
+      const tokenAddress = o.tokenAddress || CH.TUSD8.address;
+      const raw = await rpc.ethCall(tokenAddress, A.encodeCall(CH.TOKEN_ABI.decimals, []));
+      out.tusd8Decimals = Number(A.decodeArgs(['uint8'], raw)[0]);
+    } catch (e) {
+      out.tusd8Error = formatSafeRpcError(e);
+    }
   }
   if (o.deployer) {
     try {
       out.deployerBalanceWei = (await rpc.balance(o.deployer)).toString();
     } catch (e) {
-      out.balanceError = e && e.message ? e.message : String(e);
+      out.balanceError = formatSafeRpcError(e);
     }
   }
   return out;
@@ -180,12 +480,12 @@ export async function runPreflight(opts) {
     push('env-example', 'PASS', '.env.example present (placeholders only)');
   }
 
-  const { envPath, fileVars, merged } = loadEnv(cwd, o.env || process.env);
-  const fileHasKey = Object.prototype.hasOwnProperty.call(fileVars, 'QDAY_PRIVATE_KEY') &&
-    String(fileVars.QDAY_PRIVATE_KEY).trim() !== '';
-  const envHasKey = (o.env || process.env).QDAY_PRIVATE_KEY !== undefined &&
-    String((o.env || process.env).QDAY_PRIVATE_KEY).trim() !== '';
-  if (existsSync(envPath)) {
+  const environ = o.env || process.env;
+  const { envPath, fileVars, envErrors, merged } = loadEnv(cwd, environ);
+  const fileHasKey = hasOwn(fileVars, 'QDAY_PRIVATE_KEY') && hasNonEmptyValue(fileVars.QDAY_PRIVATE_KEY);
+  const envHasKey = hasOwn(environ, 'QDAY_PRIVATE_KEY') && hasNonEmptyValue(environ.QDAY_PRIVATE_KEY);
+  const envFileExists = existsSync(envPath);
+  if (envFileExists) {
     push('env-file', 'PASS', '.env present' + (fileHasKey ? ' with a key entry' : ''));
   } else if (envHasKey) {
     push('env-file', 'PASS', 'no .env, but QDAY_PRIVATE_KEY is exported in the environment');
@@ -193,6 +493,67 @@ export async function runPreflight(opts) {
     push('env-file', 'FAIL', 'no .env file and no exported QDAY_PRIVATE_KEY',
       'run: cp .env.example .env, then paste a dedicated testnet-only key');
   }
+
+  const envSyntaxOk = envErrors.length === 0;
+  if (!envSyntaxOk) {
+    const lineNumbers = envErrors.map((e) => e.line).join(', ');
+    const hasCr = envErrors.some((e) => e.reason.includes('CR or CRLF'));
+    const hasNul = envErrors.some((e) => e.reason.includes('NUL byte'));
+    const hasNonShellWhitespace = envErrors.some((e) => e.reason.includes('non-shell whitespace'));
+    const hasUnsupported = envErrors.some((e) => e.reason.includes('unsupported variable'));
+    const detail = hasCr ?
+      '.env contains CR or CRLF line endings on line ' + lineNumbers +
+        '; use LF line endings without carriage returns so Node --env-file and the Bash fallback parse the same file' :
+      (hasNul ?
+        '.env contains a NUL byte on line ' + lineNumbers :
+        (hasNonShellWhitespace ?
+          '.env contains non-shell whitespace or invalid strict KEY=VALUE syntax on line ' + lineNumbers :
+          (hasUnsupported ?
+            '.env has unsupported variable assignments on line ' + lineNumbers +
+              '; only QDAY_PRIVATE_KEY, QDAY_TUSD8 and QDAY_RPC_URL are accepted' :
+            '.env has invalid strict KEY=VALUE syntax on line ' + lineNumbers)));
+    push('env-syntax', 'FAIL', detail,
+      'use only QDAY_PRIVATE_KEY, QDAY_TUSD8 and QDAY_RPC_URL assignments in KEY=VALUE lines with no spaces around =; ' +
+      'use only spaces or tabs as shell whitespace; keep unquoted values to letters, digits, _ . / : @ + -, ' +
+      'or use full single quotes, or double quotes without $, backtick, backslash, or !');
+  }
+
+  const envSources = deploymentEnvSources(fileVars, environ);
+  const shellSettingNames = DEPLOYMENT_ENV_KEYS.filter((name) => envSources[name].shellSet);
+  const fileOnlySettingNames = DEPLOYMENT_ENV_KEYS.filter((name) => envSources[name].fileSet && !envSources[name].shellSet);
+  const conflictNames = DEPLOYMENT_ENV_KEYS.filter((name) => envSources[name].conflicts);
+  const mixedSources = shellSettingNames.length > 0 && fileOnlySettingNames.length > 0;
+  const sourceProblems = [];
+  if (mixedSources) {
+    sourceProblems.push('QDAY_* deployment settings are split across sources (exported in shell: ' +
+      shellSettingNames.join(', ') + '; only in .env: ' + fileOnlySettingNames.join(', ') + ')');
+  }
+  if (conflictNames.length > 0) {
+    sourceProblems.push('.env conflicts with exported shell settings for ' + conflictNames.join(', ') +
+      '; sourcing .env would change what deploy uses');
+  }
+  const sourceOk = sourceProblems.length === 0;
+  if (!sourceOk) {
+    push('env-source', 'FAIL', sourceProblems.join('; '),
+      'keep all QDAY_* settings in one place, either all in .env or all exported in the shell, ' +
+      'so preflight, deploy, and verify commands always use the exact same settings');
+  } else if (shellSettingNames.length > 0) {
+    push('env-source', 'PASS', 'all QDAY_* deployment settings are exported in the shell');
+  } else if (DEPLOYMENT_ENV_KEYS.some((name) => envSources[name].fileSet)) {
+    push('env-source', 'PASS', 'all QDAY_* deployment settings are in .env');
+  } else {
+    push('env-source', 'PASS', 'no split or conflicting QDAY_* deployment settings detected');
+  }
+
+  const valueProblems = checkDeploymentValues(merged);
+  const deploymentValuesOk = valueProblems.length === 0;
+  if (!deploymentValuesOk) {
+    push('env-values', 'FAIL', valueProblems.join('; '),
+      'fix or unset the invalid QDAY_RPC_URL or QDAY_TUSD8 override before deploying');
+  }
+
+  const tokenAddr = (merged.QDAY_TUSD8 || CH.TUSD8.address);
+  const tokenProbeAddress = CH.isValidAddress(String(tokenAddr)) && !isZeroAddress(tokenAddr) ? tokenAddr : null;
 
   // -- deploy key ------------------------------------------------------------
   const key = checkDeployKey(merged.QDAY_PRIVATE_KEY);
@@ -212,20 +573,22 @@ export async function runPreflight(opts) {
   else push('cast', 'WARN', cast.reason + ' (only needed for manual ABI lookups)');
 
   // -- network -------------------------------------------------------------------
-  const rpcUrl = merged.QDAY_RPC_URL || CH.NETWORK.rpcUrl;
+  const configuredRpcUrl = merged.QDAY_RPC_URL || CH.NETWORK.rpcUrl;
+  const displayRpcUrl = sanitizeRpcUrl(configuredRpcUrl);
   if (o.offline) {
     push('rpc-chain', 'SKIP', 'offline mode, no RPC probes were run');
     push('rpc-block', 'SKIP', 'offline mode');
     push('token', 'SKIP', 'offline mode');
     push('balance', 'SKIP', 'offline mode');
   } else {
-    const net = await probeNetwork(rpcUrl, {
+    const net = await probeNetwork(configuredRpcUrl, {
       fetchImpl: o.fetchImpl,
       timeoutMs: o.timeoutMs,
-      deployer: key.ok ? key.deployer : null
+      deployer: key.ok ? key.deployer : null,
+      tokenAddress: tokenProbeAddress
     });
     if (!net.reachable) {
-      push('rpc-chain', 'FAIL', net.error + ' at ' + rpcUrl,
+      push('rpc-chain', 'FAIL', net.error + ' at ' + displayRpcUrl,
         'check connectivity, or rerun with --offline to skip');
       push('rpc-block', 'SKIP', 'RPC unreachable');
       push('token', 'SKIP', 'RPC unreachable');
@@ -233,7 +596,7 @@ export async function runPreflight(opts) {
     } else {
       if (net.chainId === CH.NETWORK.chainId) {
         push('rpc-chain', 'PASS', 'eth_chainId ' + CH.NETWORK.chainIdHex +
-          ' (' + CH.NETWORK.chainId + ') on ' + rpcUrl);
+          ' (' + CH.NETWORK.chainId + ') on ' + displayRpcUrl);
       } else {
         push('rpc-chain', 'FAIL', 'expected chain ' + CH.NETWORK.chainId +
           ' (' + CH.NETWORK.chainIdHex + '), RPC returned ' + net.chainId,
@@ -244,36 +607,55 @@ export async function runPreflight(opts) {
       } else {
         push('rpc-block', 'FAIL', net.blockError || 'no block number returned');
       }
-      if (net.tusd8Decimals === CH.TUSD8.decimals) {
-        push('token', 'PASS', 'tUSD8 ' + CH.TUSD8.address + ' decimals() == ' + CH.TUSD8.decimals);
+      if (net.tokenSkipped) {
+        push('token', 'SKIP', 'invalid QDAY_TUSD8 override, token probe skipped');
+      } else if (net.tusd8Decimals === CH.TUSD8.decimals) {
+        const label = tokenAddr.toLowerCase() === CH.TUSD8.address.toLowerCase() ? 'tUSD8 ' : 'token ';
+        push('token', 'PASS', label + tokenAddr + ' decimals() == ' + CH.TUSD8.decimals);
       } else {
-        push('token', 'WARN', net.tusd8Error ||
-          ('tUSD8 decimals() read ' + net.tusd8Decimals + ', expected ' + CH.TUSD8.decimals));
+        push('token', 'FAIL', net.tusd8Error ||
+          ('token ' + tokenAddr + ' decimals() read ' + net.tusd8Decimals + ', expected ' + CH.TUSD8.decimals));
       }
       if (!key.ok) {
         push('balance', 'SKIP', 'no valid deployer key');
       } else if (net.deployerBalanceWei !== undefined && BigInt(net.deployerBalanceWei) > 0n) {
         push('balance', 'PASS', 'deployer ' + key.deployer + ' holds ' +
           CH.formatTokenUnits(BigInt(net.deployerBalanceWei), 18) + ' tQDAY gas');
+      } else if (net.balanceError) {
+        push('balance', 'FAIL', 'deployer balance probe failed: ' + net.balanceError);
       } else {
-        push('balance', 'WARN', 'deployer ' + key.deployer + ' has zero gas',
+        push('balance', 'FAIL', 'deployer ' + key.deployer + ' has zero gas',
           'fund it from ' + CH.NETWORK.faucetUrl);
       }
     }
   }
 
   const failed = checks.filter((c) => c.status === 'FAIL').length;
-  const tokenAddr = (merged.QDAY_TUSD8 || CH.TUSD8.address);
+  const preflightPass = failed === 0;
+  const livePreflightPass = preflightPass && !o.offline;
+  const anyFileSettings = DEPLOYMENT_ENV_KEYS.some((name) => envSources[name].fileSet);
+  let deployCommand = null;
+  let deployFallback = null;
+  if (livePreflightPass) {
+    if (shellSettingNames.length > 0) {
+      deployCommand = 'node scripts/deploy-qday.mjs';
+    } else if (anyFileSettings) {
+      deployCommand = 'node --env-file=.env scripts/deploy-qday.mjs';
+      deployFallback = '(set -e; set -a; source ./.env; set +a; node scripts/deploy-qday.mjs)';
+    }
+  }
   return {
     ok: failed === 0,
     checks,
     commands: {
-      deploy: 'node scripts/deploy-qday.mjs',
-      verify: buildVerifyCommand(tokenAddr),
+      deploy: deployCommand,
+      deployFallback,
+      verify: livePreflightPass && tokenProbeAddress ? buildVerifyCommand(tokenAddr) : null,
       faucet: CH.NETWORK.faucetUrl
     },
     deployer: key.ok ? key.deployer : null,
-    rpcUrl
+    rpcUrl: displayRpcUrl,
+    offline: Boolean(o.offline)
   };
 }
 
@@ -287,14 +669,34 @@ export function formatReport(result) {
   }
   lines.push('');
   if (result.ok) {
-    lines.push('Ready for 1-command deploy with the funded testnet key:');
+    if (result.offline) {
+      lines.push('Offline configuration check passed; run live preflight without --offline before deploying.');
+    } else {
+      lines.push('Ready for 1-command deploy with the funded testnet key:');
+    }
   } else {
-    lines.push('Fix the FAIL lines above, then run the deploy:');
+    lines.push('Fix the FAIL lines above before deploying:');
   }
-  lines.push('  ' + result.commands.deploy);
+  if (result.commands.deploy) {
+    lines.push('  ' + result.commands.deploy);
+    if (result.commands.deployFallback) {
+      lines.push('  Node 20.6+ is required for the env-file command above.');
+      lines.push('  shell export fallback for Node 18+: ' + result.commands.deployFallback);
+    }
+  } else if (result.offline) {
+    lines.push('  No deploy command is printed in offline mode; run live preflight without --offline before deploying.');
+  } else {
+    lines.push('  No deploy command is printed until preflight exits 0.');
+  }
   lines.push('');
-  lines.push('Then verify the contract source on the Blockscout explorer:');
-  for (const l of result.commands.verify.split('\n')) lines.push('  ' + l);
+  if (result.commands.verify) {
+    lines.push('Then verify the contract source on the Blockscout explorer:');
+    for (const l of result.commands.verify.split('\n')) lines.push('  ' + l);
+  } else if (result.offline) {
+    lines.push('No explorer verify command is printed in offline mode; run live preflight without --offline before deploying.');
+  } else {
+    lines.push('No explorer verify command is printed until preflight exits 0.');
+  }
   lines.push('');
   lines.push('Gas for the deployer comes from the official faucet only: ' + result.commands.faucet);
   return lines.join('\n');
@@ -314,8 +716,8 @@ async function main() {
     offline: args.includes('--offline')
   });
   if (args.includes('--json')) {
-    const { checks, ok, commands, deployer, rpcUrl } = result;
-    console.log(JSON.stringify({ ok, checks, commands, deployer, rpcUrl }, null, 2));
+    const { checks, ok, commands, deployer, rpcUrl, offline } = result;
+    console.log(JSON.stringify({ ok, offline, checks, commands, deployer, rpcUrl }, null, 2));
   } else {
     console.log(formatReport(result));
   }

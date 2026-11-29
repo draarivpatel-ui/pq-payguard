@@ -608,7 +608,7 @@ if (window.fetch) {
         <ol class="doc-list">
           <li>The payer opens a session policy with a per payment cap, a cumulative cap, an expiry, tier delays and an optional operator agent plus a guardian.</li>
           <li>Off chain, the route is scored 0 to 100. The attestation hash and the commitment hash are computed locally.</li>
-          <li><code>createEscrow</code> verifies the commitment on chain, so the stored score is provably the attested one, then pulls tUSD8 from the payer.</li>
+          <li><code>createEscrow</code> verifies the commitment on chain, so the stored score is provably the score committed at creation, self-attested in this demo. It then pulls tUSD8 from the payer.</li>
           <li>The tier picks the path. Low releases now, Medium waits for the session delay, High also needs the guardian signature, Critical never releases.</li>
           <li>The payer can revoke any funded escrow at any moment, or batch rescue up to 64 funded escrows in one emergency transaction. A paused or revoked session freezes pending releases; funds stay reclaimable.</li>
         </ol>
@@ -616,7 +616,7 @@ if (window.fetch) {
       <div class="doc-block">
         <h3>Controls</h3>
         <ul class="doc-list">
-          <li>Scoped session keys bound agent spend to caps and expiry.</li>
+          <li>Scoped operator sessions bound agent spend to caps and expiry.</li>
           <li>Every state change emits an audit event for explorer verification.</li>
           <li>Checks-effects-interactions ordering, a reentrancy lock and exact balance deltas guard the token flows.</li>
           <li>The commitment binds chain id, contract, session, payer, recipient, amount, score, attestation and deadline.</li>
