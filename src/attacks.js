@@ -162,7 +162,7 @@
       name: 'Signature replay',
       verdict,
       summary: verdictSummary('REJECTED', verdict,
-        'Consumed escrow ids, session actor checks and one time leaf semantics each make a captured payload worthless on replay.'),
+        'Captured release calldata and attacker-side createEscrow replays are rejected. A payer-side verbatim replay can deliberately fund another escrow, but only to the same recipient, amount and policy domain already bound by the commitment.'),
       steps
     };
   }
@@ -299,9 +299,12 @@
   // ======================================================================
   // 4. Merkle proof sibling tampering / second preimage bit flip
   // ======================================================================
-  function attackMerkleTamper() {
+  function attackMerkleTamper(hooks) {
     const steps = [];
-    const w = new PQ.HashWallet({ height: 3, seed: K.keccak256(K.utf8Bytes('pqpg-attack-merkle')) });
+    const makeWallet = hooks && typeof hooks.merkleWalletFactory === 'function'
+      ? hooks.merkleWalletFactory
+      : () => new PQ.HashWallet({ height: 3, seed: K.keccak256(K.utf8Bytes('pqpg-attack-merkle')) });
+    const w = makeWallet();
     const m = K.keccak256(K.utf8Bytes('release 250 tUSD8'));
     const bundle = w.sign(m);
     const ok0 = w.verify(m, bundle);
@@ -344,7 +347,7 @@
         blocked ? 'verify failed closed: ' + r.reason : 'ACCEPTED - unexpected');
     }
 
-    const verdict = derivedVerdict([rejected === tries.length], 'REJECTED');
+    const verdict = derivedVerdict([ok0.ok === true, rejected === tries.length], 'REJECTED');
     return {
       id: 'merkle-tamper',
       name: 'Merkle proof tampering',
@@ -401,7 +404,7 @@
     }
 
     // Attacker guesses the score and tries to open the escrow with a forged
-    // attestation body; the preimage hides it.
+    // attestation body; every changed input changes the digest.
     const guesses = [];
     let matched = 0;
     for (let score = 0; score <= 100; score++) {
@@ -415,7 +418,7 @@
     }
     step(steps, matched === 0 ? 'protected' : 'info',
       'attacker sweeps all 101 scores under forged attestation preimages',
-      matched + ' candidate commitments collide; the real preimage is hidden inside the hash');
+      matched + ' candidate commitments collide; every changed score or attestation input produced a different digest');
 
     const r = code(() => s.createEscrow(A.attacker, sid, {
       recipient: A.attacker, amount: 250_000_000n, riskScore: 5,
@@ -423,7 +426,7 @@
     }));
     step(steps, r === 'NotSessionActor' ? 'rejected' : 'info',
       'attacker submits the captured commitment to redirect funds to themselves',
-      'the payer field inside the preimage rejects them first: ' + r);
+      'the session authorization check rejects the caller before the commitment check: ' + r);
 
     const commitmentOk = matched === 0 && r === 'NotSessionActor' && honestFunded;
     const ecdsaOk = recovered === secret;
@@ -515,13 +518,13 @@
     { id: 'limit-bypass', run: attackLimitBypass }
   ];
 
-  function runAll() {
-    return ATTACKS.map((a) => a.run());
+  function runAll(hooks) {
+    return ATTACKS.map((a) => a.run(hooks));
   }
 
-  function runById(id) {
+  function runById(id, hooks) {
     const a = ATTACKS.find((x) => x.id === id);
-    return a ? a.run() : null;
+    return a ? a.run(hooks) : null;
   }
 
   return { ATTACKS, runAll, runById };

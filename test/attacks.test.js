@@ -166,6 +166,33 @@ test('ATK 42: merkle-tamper never accepts a mutated bundle', () => {
   assert.doesNotMatch(codes(r), /ACCEPTED - unexpected/);
 });
 
+test('ATK 43: merkle defense fails when the honest control also fails', () => {
+  const sibling = new Uint8Array(32);
+  const stubWallet = {
+    sign: () => ({
+      leafIndex: 0,
+      sig: [new Uint8Array(32)],
+      proof: [
+        { sibling: Uint8Array.from(sibling), right: false },
+        { sibling: Uint8Array.from(sibling), right: true },
+        { sibling: Uint8Array.from(sibling), right: false }
+      ]
+    }),
+    signUnguarded: () => [new Uint8Array(32)],
+    verify: () => ({ ok: false, reason: 'stub verifier rejection' })
+  };
+  const r = AT.runById('merkle-tamper', { merkleWalletFactory: () => stubWallet });
+  assert.equal(r.verdict, 'FAILED');
+  assert.match(r.summary, /^FAILED:/);
+});
+
+test('ATK 14B: replay summary matches the payer positive control', () => {
+  const r = AT.runById('replay');
+  assert.match(r.summary, /deliberately fund another escrow/);
+  assert.match(r.summary, /same recipient/);
+  assert.doesNotMatch(r.summary, /worthless on replay/);
+});
+
 // ---- 5. shor drain ----------------------------------------------------------------------
 
 test('ATK 50: shor-drain derives an honest toy illustration verdict', () => {
@@ -233,4 +260,13 @@ test('ATK 64: every limit-bypass step after setup is blocked', () => {
   for (const s of r.steps.slice(1)) {
     assert.equal(s.kind, 'blocked', s.label);
   }
+});
+
+test('ATK 55: shor wording separates digest binding from caller authorization', () => {
+  const r = AT.runById('shor-drain');
+  const c = codes(r);
+  assert.match(c, /changed score or attestation input produced a different digest/);
+  assert.match(c, /session authorization check rejects the caller before the commitment check/);
+  assert.doesNotMatch(c, /preimage is hidden inside the hash/);
+  assert.doesNotMatch(c, /payer field inside the preimage rejects/);
 });

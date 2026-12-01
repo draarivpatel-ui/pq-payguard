@@ -120,6 +120,8 @@ test('COMP 05: deployment reads the key from the environment only', () => {
   const env = readFileSync(join(ROOT, '.env.example'), 'utf8');
   assert.match(env, /QDAY_PRIVATE_KEY=\s*($|#|<|your|paste)/im,
     '.env.example key line must be an empty placeholder');
+  assert.doesNotMatch(env, /^QDAY_(RPC_URL|TUSD8)=/m,
+    '.env.example optional overrides must stay commented so they cannot conflict with shell exports');
 });
 
 test('COMP 06: testnet only claims, no mainnet or real-funds language', () => {

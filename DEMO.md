@@ -141,7 +141,7 @@ funded beforehand, hashes kept in a text file for instant pasting.
 | 0:15 - 0:40 | `#score`: rsa-2048 + revealed goes critical, ml-dsa-65 goes low; show hashes recompute | Same payment, different release path, bound before funds move. |
 | 0:40 - 1:10 | `#sim`: create session, fund low escrow, instant release; fund critical, release reverts, payer reclaims | The gate is enforced on chain, shown here through matching policy paths. |
 | 1:10 - 1:30 | `#attacks`: run the attack checks, pan the verdicts | Replay, forgery, leaf reuse, tampering and bypass fail closed; the toy drain is labeled separately. |
-| 1:30 - 1:45 | `#verify`: run self tests, show the green table | In-page checks; 448 repo tests total (336 JS + 112 Foundry), run fresh before submission. |
+| 1:30 - 1:45 | `#verify`: run self tests, show the green table | In-page checks; 466 repo tests total (354 JS + 112 Foundry), run fresh before submission. |
 | 1:45 - 2:00 | `#network`: probe testnet, show chain id + explorer link | Live RPC on QDay Aevum chain 44005, test tokens only. |
 
 Backup plan if live RPC is slow during the live finalist call: this
@@ -165,33 +165,52 @@ tabs and LF line endings are accepted as whitespace. NUL bytes, carriage
 returns, non-breaking spaces and other non-shell whitespace are rejected
 everywhere, including inside quoted values and comments.
 
+Choose exactly one configuration path before creating or editing `.env`. Run
+preflight inside that configuration, then use the exact deploy command preflight
+prints. Do not mix shell settings with file settings.
+
+Shell-only path:
+
+```bash
+# 1. fund the deployer address at https://faucet.qday.info/en
+
+# 2. configure this shell only; do not create .env for this path
+export QDAY_PRIVATE_KEY=<testnet-only-key>
+# optional: export QDAY_RPC_URL=<rpc-url>
+# optional: export QDAY_TUSD8=<token-address>
+
+# 3. preflight: env, key, toolchain, advancing live chain, official tUSD8
+#    identity, creation-gas estimate and deployer fee coverage
+node scripts/qday-preflight.mjs
+
+# 4. when preflight passes, run the exact deploy command it prints.
+#    For this shell-only path it prints:
+#    node scripts/deploy-qday.mjs
+```
+
+File-only path:
+
 ```bash
 # 1. fund the deployer address at https://faucet.qday.info/en
 
 # 2. configure the key (file is gitignored, placeholders only)
-[ -f .env ] || cp .env.example .env   # non-clobbering; then paste the testnet-only key
+[ -f .env ] || cp .env.example .env   # non-clobbering; then paste the testnet-only key in .env
 
-# 3. preflight: env, key, toolchain, advancing live chain, official tUSD8
-#    identity, creation-gas estimate and deployer fee coverage
-#    Continue to step 4 only if preflight exits 0 / passes.
-if node scripts/qday-preflight.mjs; then
-  # 4. deploy (builds, deploys, verifies token() view, writes the record)
-  #    If every QDAY_* setting is exported in this shell, run:
-  #    node scripts/deploy-qday.mjs
-  #    When every QDAY_* setting is in .env on Node 20.6+:
-  node --env-file=.env scripts/deploy-qday.mjs
+# 3. preflight with no conflicting QDAY_* exports in this shell
+node scripts/qday-preflight.mjs
 
-  #    shell export fallback for Node 18+ only when every QDAY_* setting is in .env:
-  #    (set -e; set -a; source ./.env; set +a; node scripts/deploy-qday.mjs)
-fi
+# 4. when preflight passes, run the exact deploy command it prints.
+#    On Node 20.6+ it prints:
+#    node --env-file=.env scripts/deploy-qday.mjs
+#    On Node 18+ it prints this shell export fallback for this file-only path:
+#    (set -e; set -a; source ./.env; set +a; node scripts/deploy-qday.mjs)
+```
 
+```bash
 # 5. verify contract source on the Blockscout explorer
-#    If you use .env, run the exact forge verify-contract command printed by
-#    preflight in step 3, replacing <DEPLOYED_ADDRESS> with the deployed
-#    contract address. The printed command embeds the resolved token address,
-#    including a QDAY_TUSD8 override loaded only from .env. Neither the
-#    node --env-file loader nor the fallback subshell exports QDAY_TUSD8 back
-#    into this shell.
+#    Run the exact forge verify-contract command printed by preflight,
+#    replacing <DEPLOYED_ADDRESS> with the deployed contract address. The
+#    printed command embeds the resolved token address from the chosen path.
 #    Manual cast substitution applies only with the default tUSD8 token, or after
 #    exporting QDAY_TUSD8 in this shell:
 #    cast abi-encode "constructor(address)" "${QDAY_TUSD8:-0x456569838f1d43009A91ebA4263147Afd7233483}"

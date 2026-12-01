@@ -29,7 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import CH from '../src/chain.js';
 import A from '../src/abi.js';
-import { JsonRpc, privateKeyToAddress, isValidPrivateKey, normalizeHexData } from './lib/eth.mjs';
+import { JsonRpc, privateKeyToAddress, isValidPrivateKey, normalizeHexData, assertUsableGasEstimate, intrinsicGasFloor } from './lib/eth.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -502,14 +502,18 @@ export async function probeNetwork(rpcUrl, opts) {
     if (o.creationData) {
       try {
         const gasPrice = await rpc.gasPrice();
-        const estimate = await rpc.estimateGas({ from: o.deployer, data: o.creationData });
+        const estimate = assertUsableGasEstimate(
+          await rpc.estimateGas({ from: o.deployer, data: o.creationData }),
+          'creation',
+          intrinsicGasFloor(o.creationData, true)
+        );
         const limit = estimate + estimate / 5n;
         out.gasPriceWei = gasPrice.toString();
         out.creationEstimateGas = estimate.toString();
         out.creationGasLimit = limit.toString();
         out.creationMaxFeeWei = (limit * gasPrice).toString();
       } catch (e) {
-        out.creationGasError = formatSafeRpcError(e);
+        out.creationGasError = e && e.name === 'GasEstimateError' ? e.message : formatSafeRpcError(e);
       }
     }
   }

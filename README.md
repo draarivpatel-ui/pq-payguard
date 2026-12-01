@@ -160,7 +160,7 @@ forge test
 # javascript: risk, abi, keccak, commitment, simulator, rpc, signing,
 # hash-signature workbench, attack scenarios, receipts, parity vectors,
 # anvil parity against a real EVM, deploy preflight, the decision
-# pipeline view model, and compliance scans (336 tests)
+# pipeline view model, and compliance scans (354 tests)
 npm test
 
 # compile and print artifact facts
@@ -173,7 +173,7 @@ node scripts/qday-preflight.mjs
 
 # headless Chromium audit at 1440x900, 820x1180 and 390x844: console/page errors,
 # external requests, horizontal overflow, five defense checks plus the toy illustration, comparator,
-# self tests, receipts and bookmarks (117 checks)
+# self tests, receipts and bookmarks (120 checks)
 node scripts/browser-check.mjs
 
 # open the demo (zero dependency static page, works offline)
@@ -184,17 +184,32 @@ The JavaScript and Foundry suites are run fresh before submission; use the curre
 
 ### Deploy to Aevum testnet
 
+Choose exactly one configuration path before creating or editing `.env`. Run
+preflight inside that configuration, then use the exact deploy command preflight
+prints. Do not mix shell settings with file settings.
+
+Shell-only path:
+
 ```bash
-[ -f .env ] || cp .env.example .env   # non-clobbering; fill in a dedicated TESTNET-ONLY key
-# Continue to deploy only if preflight exits 0 / passes.
-if node scripts/qday-preflight.mjs; then   # checks env, key, toolchain, live chain
-  # Choose exactly one configuration path. If every QDAY_* setting is
-  # exported in this shell, run:
-  # node scripts/deploy-qday.mjs
-  node --env-file=.env scripts/deploy-qday.mjs   # Node 20.6+, file-only QDAY_* settings
-  # shell export fallback for Node 18+ only when every QDAY_* setting is in .env:
-  # (set -e; set -a; source ./.env; set +a; node scripts/deploy-qday.mjs)
-fi
+# Do not create .env for this path.
+export QDAY_PRIVATE_KEY=<testnet-only-key>
+# optional: export QDAY_RPC_URL=<rpc-url>
+# optional: export QDAY_TUSD8=<token-address>
+node scripts/qday-preflight.mjs
+# When preflight passes, it prints this deploy command for this path:
+# node scripts/deploy-qday.mjs
+```
+
+File-only path:
+
+```bash
+[ -f .env ] || cp .env.example .env   # non-clobbering; then paste the testnet-only key in .env
+node scripts/qday-preflight.mjs
+# When preflight passes, use the exact deploy command it prints.
+# On Node 20.6+ that command is:
+# node --env-file=.env scripts/deploy-qday.mjs
+# On Node 18+ preflight prints this shell export fallback for this file-only path:
+# (set -e; set -a; source ./.env; set +a; node scripts/deploy-qday.mjs)
 ```
 
 The deploy script verifies chain id, gas balance, and the `token()` view after

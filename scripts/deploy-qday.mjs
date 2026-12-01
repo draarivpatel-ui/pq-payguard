@@ -64,7 +64,8 @@ if (chainId !== CH.NETWORK.chainId) {
 }
 console.log('chain: ' + CH.NETWORK.name + ' (id ' + chainId + ') via ' + rpcLabel);
 
-const balance = await rpc.balance(deployer);
+const balance = await rpc.balance(deployer)
+  .catch(() => fail('deployer balance RPC check failed at ' + rpcLabel));
 if (balance === 0n) {
   fail(
     'deployer has zero gas balance.\n' +
@@ -94,13 +95,16 @@ console.log('  tx: ' + dep.txHash);
 console.log('  explorer: ' + CH.explorerTxUrl(dep.txHash));
 
 // ---- verify -----------------------------------------------------------------
-const tokenOnChain = await rpc.ethCall(dep.address, A.encodeCall(CH.ESCROW_ABI.token, []));
+const tokenOnChain = await rpc.ethCall(dep.address, A.encodeCall(CH.ESCROW_ABI.token, []))
+  .catch(() => fail('post-deploy token() RPC check failed'));
 const decoded = A.decodeArgs(['address'], tokenOnChain)[0];
 if (decoded.toLowerCase() !== tokenAddress) {
   fail('post-deploy check failed: token() returned ' + decoded);
 }
-const nextEscrow = await rpc.ethCall(dep.address, A.encodeCall(CH.ESCROW_ABI.nextEscrowId, []));
-const nextSession = await rpc.ethCall(dep.address, A.encodeCall(CH.ESCROW_ABI.nextSessionId, []));
+const nextEscrow = await rpc.ethCall(dep.address, A.encodeCall(CH.ESCROW_ABI.nextEscrowId, []))
+  .catch(() => fail('post-deploy nextEscrowId RPC check failed'));
+const nextSession = await rpc.ethCall(dep.address, A.encodeCall(CH.ESCROW_ABI.nextSessionId, []))
+  .catch(() => fail('post-deploy nextSessionId RPC check failed'));
 
 const summary = {
   network: CH.NETWORK.name,
@@ -126,6 +130,6 @@ mkdirSync(outDir, { recursive: true });
 const outFile = join(outDir, 'qday-testnet.json');
 writeFileSync(outFile, JSON.stringify(summary, null, 2) + '\n');
 console.log('verification passed; summary written to ' + outFile);
-console.log('next: run the bounded payment walkthrough, or use the demo UI for a manual session');
+console.log('next: run the bounded payment walkthrough against local Anvil or the live deployment');
 console.log('  local evidence: node scripts/payment-walkthrough.mjs --local-anvil --json');
 console.log('  live after funding: QDAY_PRIVATE_KEY=... QDAY_ESCROW=' + dep.address + ' QDAY_RECIPIENT=<test recipient> node scripts/payment-walkthrough.mjs --live');

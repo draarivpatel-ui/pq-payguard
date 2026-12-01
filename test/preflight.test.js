@@ -741,6 +741,23 @@ test('PREF 30: creation gas estimation failure is fatal and fixed-text', async (
   assertNoCommands(r);
 });
 
+test('PREF 30B: a zero creation estimate is unusable and suppresses deploy commands', async (t) => {
+  const dir = tmpRepo(t, { '.env.example': 'x\n' });
+  const r = await pf.runPreflight({
+    cwd: dir,
+    env: { QDAY_PRIVATE_KEY: DEV_KEY },
+    spawn: spawnOk(),
+    fetchImpl: fakeFetch(Object.assign({}, GOOD_NET, {
+      'eth_estimateGas': async () => '0x0'
+    }))
+  });
+  const gas = r.checks.find((c) => c.id === 'deploy-gas');
+  assert.equal(gas.status, 'FAIL');
+  assert.match(gas.detail, /creation gas estimate is invalid or unusable/);
+  assert.equal(r.ok, false);
+  assertNoCommands(r);
+});
+
 test('PREF 31: positive but insufficient gas money fails the deployment fee check', async (t) => {
   const dir = tmpRepo(t, { '.env.example': 'x\n' });
   const r = await pf.runPreflight({

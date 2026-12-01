@@ -317,8 +317,18 @@ async function auditViewport(width, height, baseUrl) {
       if (/^0x[0-9a-f]{64}$/.test(d)) digest = d;
     }
     check(`${tag} receipt builds and signs`, !!digest, digest ? digest.slice(0, 18) + '...' : 'no digest');
-    const checksCount = await cdp.eval(`document.querySelectorAll('#rcpt-checks li').length`);
-    check(`${tag} receipt verifies inline`, checksCount >= 4, checksCount + ' checks');
+    const receiptRows = await cdp.eval(`Array.from(document.querySelectorAll('#rcpt-checks li')).map((li) => ({
+      ok: li.classList.contains('ck-ok'),
+      text: li.textContent
+    }))`);
+    const expectedReceiptChecks = ['receipt shape', 'digest matches', 'demo signature matches supplied root'];
+    const receiptRowsPass = Array.isArray(receiptRows) && receiptRows.length === 3 &&
+      receiptRows.every((row) => row.ok) &&
+      expectedReceiptChecks.every((name) => receiptRows.some((row) => row.text.includes(name)));
+    check(`${tag} receipt verifier emits exactly three named passing checks`, receiptRowsPass,
+      Array.isArray(receiptRows) ? receiptRows.length + ' rows' : 'missing rows');
+    const signedStatus = await cdp.eval(`document.getElementById('rcpt-status').textContent`);
+    check(`${tag} receipt status reports supplied-root consistency`, /demo signature matches supplied root/.test(signedStatus), signedStatus);
     const rcptJson = await cdp.eval(`(async () => {
       const btn = document.getElementById('btn-rcpt-json');
       return btn.disabled ? null : 'enabled';

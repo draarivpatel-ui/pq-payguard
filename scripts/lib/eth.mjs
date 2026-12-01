@@ -204,6 +204,78 @@ export async function signLegacyTransaction(privKey, tx) {
 // Minimal JSON-RPC client (POST, error unwrapped)
 // ---------------------------------------------------------------------------
 
+function rpcEvidenceError(message) {
+  const e = new Error(message);
+  e.name = 'RpcEvidenceError';
+  return e;
+}
+
+function validHexQuantityString(value) {
+  return typeof value === 'string' && /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value);
+}
+
+function quantityResult(value, label) {
+  if (!validHexQuantityString(value)) {
+    throw rpcEvidenceError((label || 'RPC method') + ' returned a malformed quantity');
+  }
+  return BigInt(value);
+}
+
+function validHexDataString(value, allowEmpty) {
+  if (typeof value !== 'string' || !/^0x[0-9a-fA-F]*$/.test(value)) return null;
+  if ((value.length - 2) % 2 !== 0) return null;
+  if (!allowEmpty && value.length === 2) return null;
+  return value.toLowerCase();
+}
+
+function hexDataResult(value, label, allowEmpty) {
+  const normalized = validHexDataString(value, allowEmpty !== false);
+  if (normalized === null) {
+    throw rpcEvidenceError((label || 'RPC method') + ' returned malformed hex data');
+  }
+  return normalized;
+}
+
+function hash32Result(value, label) {
+  if (typeof value !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(value)) {
+    throw rpcEvidenceError((label || 'RPC method') + ' returned a malformed 32 byte hash');
+  }
+  return value.toLowerCase();
+}
+
+function validAddressString(value) {
+  return typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value);
+}
+
+function quantityValidator(label) {
+  return (value) => quantityResult(value, label);
+}
+
+function hexDataValidator(label) {
+  return (value) => hexDataResult(value, label, true);
+}
+
+function hexRevertData(value, depth) {
+  if (depth > 2) return null;
+  const direct = validHexDataString(value, true);
+  if (direct !== null && direct.length <= 8194) return direct;
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const key of ['data', 'result']) {
+      const nested = hexRevertData(value[key], depth + 1);
+      if (nested !== null) return nested;
+    }
+  }
+  return null;
+}
+
+function receiptShapeResult(value) {
+  if (value === null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw rpcEvidenceError('eth_getTransactionReceipt returned a malformed receipt');
+  }
+  return value;
+}
+
 export class JsonRpc {
   constructor(url, opts) {
     this.url = url;
@@ -212,7 +284,7 @@ export class JsonRpc {
     this.id = 0;
   }
 
-  async call(method, params) {
+  async call(method, params, validateResult) {
     try {
       const res = await this.fetchFn(this.url, {
         method: 'POST',
@@ -221,24 +293,42 @@ export class JsonRpc {
       });
       if (!res.ok) throw new Error('RPC HTTP ' + res.status);
       const data = await res.json();
-      if (data.error) {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw rpcEvidenceError('malformed RPC response');
+      }
+      if (data.error !== undefined && data.error !== null) {
         if (this.safeErrors) {
+          const numericCode = data.error && typeof data.error === 'object' && Number.isInteger(data.error.code)
+            ? data.error.code
+            : null;
           const e = new Error(
-            Number.isInteger(data.error.code)
-              ? 'RPC call failed (JSON-RPC code ' + data.error.code + ')'
+            numericCode !== null
+              ? 'RPC call failed (JSON-RPC code ' + numericCode + ')'
               : 'RPC call failed'
           );
-          e.code = data.error.code;
+          if (numericCode !== null) e.code = numericCode;
+          const revertData = data.error && typeof data.error === 'object'
+            ? hexRevertData(data.error.data, 0)
+            : null;
+          if (revertData !== null) {
+            Object.defineProperty(e, 'revertData', { value: revertData, enumerable: false });
+          }
           throw e;
         }
-        const e = new Error(data.error.message || 'RPC error');
-        e.code = data.error.code;
-        e.data = data.error.data;
+        const e = new Error(data.error && data.error.message ? data.error.message : 'RPC error');
+        if (data.error && typeof data.error === 'object') {
+          e.code = data.error.code;
+          e.data = data.error.data;
+        }
         throw e;
       }
-      return data.result;
+      if (!Object.prototype.hasOwnProperty.call(data, 'result')) {
+        throw rpcEvidenceError('malformed RPC response');
+      }
+      return validateResult ? validateResult(data.result) : data.result;
     } catch (err) {
       if (!this.safeErrors) throw err;
+      if (err && err.name === 'RpcEvidenceError') throw err;
       if (err && typeof err.message === 'string' &&
           (/^RPC HTTP [0-9]+$/.test(err.message) || /^RPC call failed/.test(err.message))) {
         throw err;
@@ -247,17 +337,20 @@ export class JsonRpc {
     }
   }
 
-  chainId() { return this.call('eth_chainId').then((h) => Number(BigInt(h))); }
-  blockNumber() { return this.call('eth_blockNumber').then((h) => Number(BigInt(h))); }
-  gasPrice() { return this.call('eth_gasPrice').then((h) => BigInt(h)); }
+  chainId() { return this.call('eth_chainId', [], quantityValidator('eth_chainId')).then((v) => Number(v)); }
+  blockNumber() { return this.call('eth_blockNumber', [], quantityValidator('eth_blockNumber')).then((v) => Number(v)); }
+  gasPrice() { return this.call('eth_gasPrice', [], quantityValidator('eth_gasPrice')); }
   nonce(address) {
-    return this.call('eth_getTransactionCount', [address, 'pending']).then((h) => BigInt(h));
+    return this.call('eth_getTransactionCount', [address, 'pending'], quantityValidator('eth_getTransactionCount'));
   }
-  balance(address) { return this.call('eth_getBalance', [address, 'latest']).then((h) => BigInt(h)); }
-  ethCall(to, data) { return this.call('eth_call', [{ to, data }, 'latest']); }
-  estimateGas(tx) { return this.call('eth_estimateGas', [tx]).then((h) => BigInt(h)); }
-  sendRaw(rawTx) { return this.call('eth_sendRawTransaction', [rawTx]); }
-  receipt(hash) { return this.call('eth_getTransactionReceipt', [hash]); }
+  balance(address) { return this.call('eth_getBalance', [address, 'latest'], quantityValidator('eth_getBalance')); }
+  ethCall(to, data) { return this.call('eth_call', [{ to, data }, 'latest'], hexDataValidator('eth_call')); }
+  getCode(address) { return this.call('eth_getCode', [address, 'latest'], hexDataValidator('eth_getCode')); }
+  estimateGas(tx) { return this.call('eth_estimateGas', [tx], quantityValidator('eth_estimateGas')); }
+  sendRaw(rawTx) {
+    return this.call('eth_sendRawTransaction', [rawTx], (value) => hash32Result(value, 'eth_sendRawTransaction'));
+  }
+  receipt(hash) { return this.call('eth_getTransactionReceipt', [hash], receiptShapeResult); }
 
   async waitForReceipt(hash, timeoutMs, pollMs) {
     const deadline = Date.now() + (timeoutMs || 120000);
@@ -298,11 +391,115 @@ export function deploymentRpcLabel(url, defaultUrl) {
   return String(url) === String(defaultUrl) ? String(defaultUrl) : 'custom RPC';
 }
 
-function throwBroadcastFailure(kind, signed, err) {
+export function intrinsicGasFloor(dataHex, creation) {
+  const data = validHexDataString(dataHex, true);
+  if (data === null) throw new TypeError('transaction data must be even-length hex');
+  let floor = creation ? 53000n : 21000n;
+  for (let i = 2; i < data.length; i += 2) {
+    floor += data.slice(i, i + 2) === '00' ? 4n : 16n;
+  }
+  return floor;
+}
+
+export function assertUsableGasEstimate(estimate, label, minimum) {
+  const floor = minimum === undefined ? 21000n : BigInt(minimum);
+  if (typeof estimate !== 'bigint' || estimate < floor) {
+    const e = new Error((label || 'transaction') + ' gas estimate is invalid or unusable');
+    e.name = 'GasEstimateError';
+    throw e;
+  }
+  return estimate;
+}
+
+export function contractAddressFor(deployer, nonce) {
+  if (!validAddressString(deployer)) throw new TypeError('deployer must be a 20 byte hex address');
+  const n = BigInt(nonce);
+  if (n < 0n) throw new TypeError('contract creation nonce must be nonnegative');
+  const encoded = rlpEncode([hexField(deployer.toLowerCase()), n]);
+  return '0x' + K.bytesToHex(K.keccak256(encoded).slice(12));
+}
+
+export function validateTransactionReceiptEvidence(receipt, expected, label) {
+  const prefix = (label || 'transaction') + ' receipt';
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
+    throw rpcEvidenceError(prefix + ' is malformed');
+  }
+  const txHash = hash32Result(receipt.transactionHash, prefix);
+  if (expected && expected.txHash && txHash !== String(expected.txHash).toLowerCase()) {
+    throw rpcEvidenceError(prefix + ' transaction hash mismatch');
+  }
+  if (!validAddressString(receipt.from)) throw rpcEvidenceError(prefix + ' sender is malformed');
+  if (expected && expected.from && receipt.from.toLowerCase() !== String(expected.from).toLowerCase()) {
+    throw rpcEvidenceError(prefix + ' sender mismatch');
+  }
+  if (expected && expected.to === null) {
+    if (receipt.to !== null) throw rpcEvidenceError(prefix + ' recipient mismatch');
+  } else if (expected && typeof expected.to === 'string') {
+    if (!validAddressString(receipt.to)) throw rpcEvidenceError(prefix + ' recipient is malformed');
+    if (receipt.to.toLowerCase() !== expected.to.toLowerCase()) {
+      throw rpcEvidenceError(prefix + ' recipient mismatch');
+    }
+  }
+  if (expected && Object.prototype.hasOwnProperty.call(expected, 'contractAddress')) {
+    if (expected.contractAddress === null) {
+      if (receipt.contractAddress !== null) throw rpcEvidenceError(prefix + ' contract creation flag mismatch');
+    } else {
+      if (!validAddressString(receipt.contractAddress)) {
+        throw rpcEvidenceError(prefix + ' contract address is malformed');
+      }
+      if (receipt.contractAddress.toLowerCase() !== String(expected.contractAddress).toLowerCase()) {
+        throw rpcEvidenceError(prefix + ' contract address mismatch');
+      }
+    }
+  }
+  if (!validHexQuantityString(receipt.status)) throw rpcEvidenceError(prefix + ' status is malformed');
+  const status = BigInt(receipt.status);
+  if (status !== 0n && status !== 1n) throw rpcEvidenceError(prefix + ' status is malformed');
+  if (!validHexQuantityString(receipt.blockNumber)) throw rpcEvidenceError(prefix + ' block number is malformed');
+  if (!validHexQuantityString(receipt.gasUsed)) throw rpcEvidenceError(prefix + ' gas used is malformed');
+  if (!Array.isArray(receipt.logs)) throw rpcEvidenceError(prefix + ' logs are malformed');
+  return true;
+}
+
+function throwBroadcastFailure(kind, signed) {
   const e = new Error(kind + ' broadcast failed; signed transaction id ' + signed.hash);
   e.txHash = signed.hash;
-  e.cause = err;
   throw e;
+}
+
+function throwReceiptFailure(kind, signed, evidence) {
+  const e = new Error(
+    kind + (evidence ? ' receipt evidence mismatch' : ' receipt lookup failed') +
+    '; signed transaction id ' + signed.hash
+  );
+  e.txHash = signed.hash;
+  throw e;
+}
+
+export async function broadcastSignedTransaction(rpc, signed, expected, kind) {
+  const label = kind || 'transaction';
+  try {
+    const returned = hash32Result(await rpc.sendRaw(signed.raw), label + ' broadcast');
+    if (returned !== signed.hash.toLowerCase()) throw rpcEvidenceError(label + ' broadcast hash mismatch');
+  } catch {
+    throwBroadcastFailure(label, signed);
+  }
+  let receipt;
+  try {
+    receipt = await rpc.waitForReceipt(signed.hash);
+  } catch {
+    throwReceiptFailure(label, signed, false);
+  }
+  try {
+    validateTransactionReceiptEvidence(receipt, Object.assign({}, expected || {}, { txHash: signed.hash }), label);
+  } catch {
+    throwReceiptFailure(label, signed, true);
+  }
+  return { txHash: signed.hash, receipt };
+}
+
+function receiptSucceeded(receipt) {
+  return validHexQuantityString(receipt.status) && BigInt(receipt.status) === 1n;
 }
 
 /*
@@ -315,28 +512,26 @@ export async function deployContract(rpc, privKey, chainId, bytecode, constructo
   const bytecodeHex = normalizeHexData(bytecode, 'contract creation bytecode');
   const initData = bytecodeHex.slice(2) + A.encodeArgs(constructorTypes || [], constructorArgs || []);
   const [nonce, gasPrice] = await Promise.all([rpc.nonce(deployer), rpc.gasPrice()]);
-  let gasLimit;
+  let estimate;
   try {
-    gasLimit = await rpc.estimateGas({ from: deployer, data: '0x' + initData });
-    gasLimit = gasLimit + gasLimit / 5n;
-  } catch (err) {
-    const e = new Error('deployment gas estimation failed');
-    e.cause = err;
-    throw e;
+    estimate = await rpc.estimateGas({ from: deployer, data: '0x' + initData });
+  } catch {
+    throw new Error('deployment gas estimation failed');
   }
+  assertUsableGasEstimate(estimate, 'deployment', intrinsicGasFloor('0x' + initData, true));
+  const gasLimit = estimate + estimate / 5n;
   const signed = await signLegacyTransaction(privKey, {
     nonce, gasPrice, gasLimit, to: null, value: 0n,
     data: '0x' + initData, chainId
   });
-  let txHash;
-  try {
-    txHash = await rpc.sendRaw(signed.raw);
-  } catch (err) {
-    throwBroadcastFailure('deployment', signed, err);
-  }
-  const receipt = await rpc.waitForReceipt(txHash);
-  if (receipt.status !== '0x1') throw new Error('deploy reverted: ' + txHash);
-  return { address: receipt.contractAddress, txHash, receipt, deployer };
+  const expectedAddress = contractAddressFor(deployer, nonce);
+  const broadcast = await broadcastSignedTransaction(rpc, signed, {
+    from: deployer,
+    to: null,
+    contractAddress: expectedAddress
+  }, 'deployment');
+  if (!receiptSucceeded(broadcast.receipt)) throw new Error('deploy reverted: ' + signed.hash);
+  return { address: expectedAddress, txHash: signed.hash, receipt: broadcast.receipt, deployer };
 }
 
 /*
@@ -347,31 +542,28 @@ export async function sendCall(rpc, privKey, chainId, to, signature, args) {
   const sender = privateKeyToAddress(privKey);
   const data = A.encodeCall(signature, args || []);
   const [nonce, gasPrice] = await Promise.all([rpc.nonce(sender), rpc.gasPrice()]);
-  let gasLimit;
+  let estimate;
   try {
-    gasLimit = await rpc.estimateGas({ from: sender, to, data });
-    gasLimit = gasLimit + gasLimit / 4n;
-  } catch (err) {
-    const e = new Error('gas estimation failed for ' + signature);
-    e.cause = err;
-    throw e;
+    estimate = await rpc.estimateGas({ from: sender, to, data });
+  } catch {
+    throw new Error('gas estimation failed for ' + signature);
   }
+  assertUsableGasEstimate(estimate, 'call', intrinsicGasFloor(data, false));
+  const gasLimit = estimate + estimate / 4n;
   const signed = await signLegacyTransaction(privKey, {
     nonce, gasPrice, gasLimit, to, value: 0n, data, chainId
   });
-  let txHash;
-  try {
-    txHash = await rpc.sendRaw(signed.raw);
-  } catch (err) {
-    throwBroadcastFailure('call', signed, err);
-  }
-  const receipt = await rpc.waitForReceipt(txHash);
-  if (receipt.status !== '0x1') {
-    const e = new Error('call reverted: ' + signature + ' tx ' + txHash);
-    e.txHash = txHash;
+  const broadcast = await broadcastSignedTransaction(rpc, signed, {
+    from: sender,
+    to: String(to).toLowerCase(),
+    contractAddress: null
+  }, 'call');
+  if (!receiptSucceeded(broadcast.receipt)) {
+    const e = new Error('call reverted: ' + signature + ' tx ' + signed.hash);
+    e.txHash = signed.hash;
     throw e;
   }
-  return { txHash, receipt };
+  return { txHash: signed.hash, receipt: broadcast.receipt };
 }
 
 export { K, A, mod, powMod, pointMul, pointAdd, G, ORDER_N, FIELD_P };

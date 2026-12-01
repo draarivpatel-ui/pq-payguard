@@ -178,3 +178,210 @@ test('DEPLOYSEC 04: ambiguous broadcast failure preserves the signed transaction
   assert.match(err.message, /deployment broadcast failed; signed transaction id 0x[0-9a-f]{64}/);
   assert.match(err.txHash, /^0x[0-9a-f]{64}$/);
 });
+
+test('DEPLOYSEC 05: malformed success quantities and nonnumeric error codes stay sealed', async () => {
+  const secretRpc = 'https://deployuser:deploypass@example.invalid:8443/v2/secret-path?api_key=secret99#fragsecret';
+  const malformed = new eth.JsonRpc(secretRpc, {
+    safeErrors: true,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ jsonrpc: '2.0', id: 1, result: secretRpc })
+    })
+  });
+  let err = null;
+  try { await malformed.chainId(); } catch (e) { err = e; }
+  assert.ok(err);
+  assert.equal(err.message, 'eth_chainId returned a malformed quantity');
+  for (const leak of [secretRpc, 'deployuser', 'deploypass', 'secret-path', 'secret99', 'fragsecret']) {
+    assert.ok(!err.message.includes(leak), 'leaked ' + leak);
+    assert.ok(!String(err.stack).includes(leak), 'stack leaked ' + leak);
+  }
+
+  const badCode = new eth.JsonRpc(secretRpc, {
+    safeErrors: true,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        jsonrpc: '2.0', id: 1,
+        error: { code: secretRpc, message: 'server echoed ' + secretRpc, data: secretRpc }
+      })
+    })
+  });
+  err = null;
+  try { await badCode.balance(DEVADDR); } catch (e) { err = e; }
+  assert.ok(err);
+  assert.equal(err.message, 'RPC call failed');
+  assert.equal(err.code, undefined);
+  assert.ok(!String(err).includes(secretRpc));
+
+  const nonJson = new eth.JsonRpc(secretRpc, {
+    safeErrors: true,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => { throw new Error('raw server text at ' + secretRpc); }
+    })
+  });
+  err = null;
+  try { await nonJson.blockNumber(); } catch (e) { err = e; }
+  assert.ok(err);
+  assert.equal(err.message, 'RPC request failed');
+  assert.ok(!String(err.stack).includes(secretRpc));
+});
+
+const DEVADDR = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf';
+
+function rawTxHash(raw) {
+  return '0x' + K.bytesToHex(K.keccak256(K.hexToBytes(raw)));
+}
+
+function deploymentRpc(overrides) {
+  const o = overrides || {};
+  const deployer = eth.privateKeyToAddress(1n);
+  const state = { sent: [], receiptCalls: [] };
+  const rpc = {
+    nonce: async () => 0n,
+    gasPrice: async () => 1n,
+    estimateGas: async () => o.estimate === undefined ? 100000n : o.estimate,
+    sendRaw: async (raw) => {
+      state.sent.push(raw);
+      if (o.sendResult) return o.sendResult;
+      if (o.sendError) throw o.sendError;
+      return rawTxHash(raw);
+    },
+    waitForReceipt: async (hash) => {
+      state.receiptCalls.push(hash);
+      if (o.receiptError) throw o.receiptError;
+      const expected = eth.contractAddressFor(deployer, 0n);
+      return Object.assign({
+        transactionHash: hash,
+        from: deployer,
+        to: null,
+        contractAddress: expected,
+        status: '0x1',
+        blockNumber: '0x1',
+        gasUsed: '0x5208',
+        logs: []
+      }, o.receipt || {});
+    }
+  };
+  return { rpc, state, deployer };
+}
+
+test('DEPLOYSEC 06: zero and too small creation estimates never reach broadcast', async () => {
+  for (const estimate of [0n, 1n, 21000n, 52999n, 53000n, 53019n]) {
+    const { rpc, state } = deploymentRpc({ estimate });
+    await assert.rejects(
+      eth.deployContract(rpc, 1n, 44005n, '0x6000', [], []),
+      /deployment gas estimate is invalid or unusable/
+    );
+    assert.equal(state.sent.length, 0, 'estimate ' + estimate + ' reached broadcast');
+  }
+});
+
+test('DEPLOYSEC 07: a correctly shaped but different send hash is rejected', async () => {
+  const wrong = '0x' + '12'.repeat(32);
+  const { rpc } = deploymentRpc({ sendResult: wrong });
+  let err = null;
+  try { await eth.deployContract(rpc, 1n, 44005n, '0x6000', [], []); } catch (e) { err = e; }
+  assert.ok(err);
+  assert.match(err.message, /deployment broadcast failed; signed transaction id 0x[0-9a-f]{64}/);
+  assert.match(err.txHash, /^0x[0-9a-f]{64}$/);
+  assert.notEqual(err.txHash, wrong);
+});
+
+test('DEPLOYSEC 08: an unrelated success receipt is rejected against the signed deployment', async () => {
+  const unrelated = '0x' + '34'.repeat(32);
+  for (const receipt of [
+    { transactionHash: unrelated },
+    { from: '0x00000000000000000000000000000000000000aa' },
+    { contractAddress: '0x00000000000000000000000000000000000000bb' },
+    { to: '0x00000000000000000000000000000000000000cc' }
+  ]) {
+    const { rpc } = deploymentRpc({ receipt });
+    let err = null;
+    try { await eth.deployContract(rpc, 1n, 44005n, '0x6000', [], []); } catch (e) { err = e; }
+    assert.ok(err, 'accepted receipt mutation ' + JSON.stringify(receipt));
+    assert.match(err.message, /deployment receipt evidence mismatch; signed transaction id 0x[0-9a-f]{64}/);
+    assert.match(err.txHash, /^0x[0-9a-f]{64}$/);
+  }
+});
+
+test('DEPLOYSEC 09: receipt lookup failure keeps the signed transaction id', async () => {
+  const { rpc } = deploymentRpc({ receiptError: new Error('RPC request failed') });
+  let err = null;
+  try { await eth.deployContract(rpc, 1n, 44005n, '0x6000', [], []); } catch (e) { err = e; }
+  assert.ok(err);
+  assert.match(err.message, /deployment receipt lookup failed; signed transaction id 0x[0-9a-f]{64}/);
+  assert.match(err.txHash, /^0x[0-9a-f]{64}$/);
+});
+
+test('DEPLOYSEC 10: valid deployment evidence passes sender and contract creation checks', async () => {
+  const { rpc, state, deployer } = deploymentRpc();
+  const expected = eth.contractAddressFor(deployer, 0n);
+  const dep = await eth.deployContract(rpc, 1n, 44005n, '0x6000', [], []);
+  assert.equal(dep.address, expected);
+  assert.equal(dep.deployer, deployer);
+  assert.equal(dep.receipt.contractAddress, expected);
+  assert.equal(dep.receipt.from, deployer);
+  assert.equal(dep.receipt.transactionHash, dep.txHash);
+  assert.deepEqual(state.receiptCalls, [dep.txHash]);
+});
+
+test('CALLSEC 01: state changing calls reject mismatched send hashes and receipts', async () => {
+  const wrong = '0x' + '56'.repeat(32);
+  const target = '0x0000000000000000000000000000000000000bb2';
+  const base = {
+    nonce: async () => 0n,
+    gasPrice: async () => 1n,
+    estimateGas: async () => 100000n,
+    waitForReceipt: async (hash) => ({
+      transactionHash: hash,
+      from: eth.privateKeyToAddress(1n),
+      to: target,
+      contractAddress: null,
+      status: '0x1',
+      blockNumber: '0x1',
+      gasUsed: '0x5208',
+      logs: []
+    })
+  };
+  await assert.rejects(
+    eth.sendCall(Object.assign({}, base, { sendRaw: async () => wrong }), 1n, 44005n, target, 'approve(address,uint256)', [target, 1n]),
+    /call broadcast failed; signed transaction id 0x[0-9a-f]{64}/
+  );
+  await assert.rejects(
+    eth.sendCall(Object.assign({}, base, {
+      sendRaw: async (raw) => rawTxHash(raw),
+      waitForReceipt: async () => ({
+        transactionHash: wrong,
+        from: eth.privateKeyToAddress(1n),
+        to: target,
+        contractAddress: null,
+        status: '0x1',
+        blockNumber: '0x1',
+        gasUsed: '0x5208',
+        logs: []
+      })
+    }), 1n, 44005n, target, 'approve(address,uint256)', [target, 1n]),
+    /call receipt evidence mismatch; signed transaction id 0x[0-9a-f]{64}/
+  );
+  await assert.rejects(
+    eth.sendCall(Object.assign({}, base, {
+      sendRaw: async (raw) => rawTxHash(raw),
+      waitForReceipt: async (hash) => ({
+        transactionHash: hash,
+        from: eth.privateKeyToAddress(1n),
+        to: target,
+        contractAddress: target,
+        status: '0x1',
+        blockNumber: '0x1',
+        gasUsed: '0x5208',
+        logs: []
+      })
+    }), 1n, 44005n, target, 'approve(address,uint256)', [target, 1n]),
+    /call receipt evidence mismatch; signed transaction id 0x[0-9a-f]{64}/
+  );
+});
