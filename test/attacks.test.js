@@ -30,14 +30,18 @@ test('ATK 01: six named attacks are registered', () => {
   );
 });
 
-test('ATK 02: runAll executes every attack and all defenses hold', () => {
+test('ATK 02: runAll executes every attack; five defenses hold and Shor is labeled as an illustration', () => {
   const results = AT.runAll();
   assert.equal(results.length, 6);
   for (const r of results) {
-    assert.ok(HELD.includes(r.verdict), r.id + ' verdict ' + r.verdict);
+    assert.notEqual(r.verdict, 'FAILED', r.id + ' unexpected failure');
     assert.ok(r.steps.length >= 4, r.id + ' has too few steps');
     assert.ok(r.summary.length > 20);
   }
+  for (const id of ['replay', 'domain', 'leaf-reuse', 'merkle-tamper', 'limit-bypass']) {
+    assert.ok(['REJECTED', 'BLOCKED'].includes(results.find((r) => r.id === id).verdict), id);
+  }
+  assert.equal(results.find((r) => r.id === 'shor-drain').verdict, 'ILLUSTRATED');
 });
 
 test('ATK 03: runById returns a result or null', () => {
@@ -164,10 +168,13 @@ test('ATK 42: merkle-tamper never accepts a mutated bundle', () => {
 
 // ---- 5. shor drain ----------------------------------------------------------------------
 
-test('ATK 50: shor-drain verdict is PROTECTED with ECDSA COMPROMISED', () => {
+test('ATK 50: shor-drain derives an honest toy illustration verdict', () => {
   const r = AT.runById('shor-drain');
-  assert.equal(r.verdict, 'PROTECTED');
-  assert.equal(r.ecdsaVerdict, 'COMPROMISED');
+  assert.equal(r.verdict, 'ILLUSTRATED');
+  assert.equal(r.ecdsaVerdict, 'TOY KEY COMPROMISED');
+  assert.equal(r.commitmentVerdict, 'BINDING VERIFIED');
+  assert.match(r.summary, /does not hide transaction fields/);
+  assert.match(r.summary, /does not protect a compromised signing key/);
 });
 
 test('ATK 51: shor-drain recovers the toy private key', () => {

@@ -1,9 +1,9 @@
 'use strict';
 
 /*
- * PayGuardSim branch coverage. Each case mirrors a forge test of the same
- * name so the JS mirror and the Solidity contract stay in lockstep; the anvil
- * suite then proves the mirror against real bytecode.
+ * PayGuardSim policy-path coverage. Each case mirrors a forge test of the
+ * same name so the JS policy mirror and the Solidity contract stay aligned;
+ * the anvil suite then checks representative paths against real bytecode.
  */
 
 const test = require('node:test');
@@ -366,4 +366,27 @@ test('SIM 24: non-finite deadlines and clock jumps fail closed', () => {
     assert.throws(() => s.setTime(t), /safe integer/);
     assert.throws(() => s.advanceTime(t), /safe integer/);
   }
+});
+
+test('SIM 25: non-critical unlock at session expiry is rejected at the equality boundary', () => {
+  const s = newSim();
+  const sid = session(s, { expiry: T0 + 900, mediumDelay: 900, highDelay: 900 });
+  assert.equal(
+    code(() => s.createEscrow(PAYER, sid, escrowInput(s, sid, 45, { deadline: T0 + 901 }))),
+    'UnlockAfterSessionExpiry'
+  );
+  const sidOk = session(s, { expiry: T0 + 901, mediumDelay: 900, highDelay: 900 });
+  const eid = s.createEscrow(PAYER, sidOk, escrowInput(s, sidOk, 45, { deadline: T0 + 902 }));
+  assert.equal(s.escrows.get(eid).releaseNotBefore, T0 + 900);
+});
+
+test('SIM 26: high unlock after session expiry is rejected while critical remains quarantined', () => {
+  const s = newSim();
+  const sid = session(s, { expiry: T0 + 1000, mediumDelay: 0, highDelay: 14400 });
+  assert.equal(
+    code(() => s.createEscrow(PAYER, sid, escrowInput(s, sid, 70, { deadline: T0 + 14500 }))),
+    'UnlockAfterSessionExpiry'
+  );
+  const crit = s.createEscrow(PAYER, sid, escrowInput(s, sid, 95, { deadline: T0 + 14500 }));
+  assert.equal(s.escrows.get(crit).tier, 3);
 });

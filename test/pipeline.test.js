@@ -136,7 +136,7 @@ test('PIPE 04: no session, no escrow, no attacks, no receipt means idle, never a
   for (const st of Object.values(m.stages)) {
     for (const a of st.attacks) assert.equal(a.verdict, 'not run');
   }
-  assert.deepEqual(m.defenses, { ran: 0, held: 0, total: 6 });
+  assert.deepEqual(m.defenses, { ran: 0, held: 0, total: 5 });
 });
 
 test('PIPE 05: risk stage reports tier, scheme class and release path', () => {
@@ -184,8 +184,8 @@ test('PIPE 07: escrow stage matches a live simulator walk through timelock and r
 
 test('PIPE 08: receipt stage separates verified, rejected and tampered', () => {
   const ok = P.derive({ receipt: { state: 'verified', passed: 4, total: 4, leaf: 0, leaves: 16, used: 1 } }).stages.receipt;
-  assert.equal(ok.chip.text, 'verified');
-  assert.match(ok.line, /4\/4 checks, signed on leaf 0/);
+  assert.equal(ok.chip.text, 'digest matches');
+  assert.match(ok.line, /4\/4 checks, demo signature leaf 0/);
   assert.equal(ok.used, 1);
   const tam = P.derive({ receipt: { state: 'failed', passed: 2, total: 4, tampered: true } }).stages.receipt;
   assert.equal(tam.chip.text, 'tamper rejected');
@@ -207,8 +207,8 @@ test('PIPE 09: decision names the release path per tier and the revert when the 
 });
 
 test('PIPE 10: defenses count only attacks that actually ran', () => {
-  const m = P.derive({ attacks: { replay: 'REJECTED', 'shor-drain': 'PROTECTED', domain: 'COMPROMISED' } });
-  assert.deepEqual(m.defenses, { ran: 3, held: 2, total: 6 });
+  const m = P.derive({ attacks: { replay: 'REJECTED', 'shor-drain': 'ILLUSTRATED', domain: 'COMPROMISED' } });
+  assert.deepEqual(m.defenses, { ran: 2, held: 1, total: 5 });
   const risk = m.stages.risk.attacks;
   assert.equal(risk.find((a) => a.id === 'domain').tone, 'bad');
   assert.equal(m.stages.cap.attacks[0].verdict, 'not run');

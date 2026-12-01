@@ -40,7 +40,7 @@ Every change recomputes the attestation hash, the keccak commitment and the crea
 
 11
 00:01:08,371 --> 00:01:14,881
-A deterministic local simulator mirrors the contract, same gate order and same revert names.
+A deterministic local simulator mirrors the contract policy paths, with a simplified token ledger and matching revert names.
 
 12
 00:01:15,051 --> 00:01:21,443
@@ -72,23 +72,23 @@ Six live attacks fire at the same code.
 
 19
 00:01:53,069 --> 00:02:00,467
-Replay dies on consumed nonces; domain forgery, leaf reuse, merkle tampering and limit bypass fail closed.
+Replay dies on consumed escrow state and payer binding; domain forgery, leaf reuse, merkle tampering and limit bypass fail closed.
 
 20
 00:02:00,637 --> 00:02:07,107
-The toy Shor drain breaks the classical key in the open; the commit protected path stays safe.
+The toy discrete-log illustration breaks a deliberately tiny classical key; the commitment binds visible payment fields.
 
 21
 00:02:07,277 --> 00:02:12,738
-Every verdict is computed live, the same defenses Foundry proves on bytecode.
+Every verdict is computed live; the five defense checks are separate from the toy illustration.
 
 22
 00:02:13,357 --> 00:02:18,815
-Receipts are signed by a WOTS plus merkle wallet, the SPHINCS plus hash family.
+In memory receipts are signed by a WOTS plus merkle wallet, the SPHINCS plus hash family.
 
 23
 00:02:18,985 --> 00:02:23,429
-Build and sign, it verifies; a tampered copy is caught outright.
+Build and sign, the demo signature matches its supplied root; that is consistency evidence only, and a tampered copy is caught outright.
 
 24
 00:02:23,600 --> 00:02:29,677

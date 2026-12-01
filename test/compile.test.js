@@ -54,7 +54,7 @@ test('COMPILE 01: documented compile command reports exact artifact bytes and di
     PQPayGuardEscrow: artifactFacts('PQPayGuardEscrow'),
     MockTUSD8: artifactFacts('MockTUSD8')
   };
-  assert.equal(expected.PQPayGuardEscrow.bytes.length, 7003);
+  assert.equal(expected.PQPayGuardEscrow.bytes.length, 7062);
   assert.equal(expected.MockTUSD8.bytes.length, 1336);
 
   for (const name of ['PQPayGuardEscrow', 'MockTUSD8']) {

@@ -1,8 +1,9 @@
 /*
- * PayGuardSim: a deterministic, dependency free mirror of the
- * PQPayGuardEscrow state machine plus a minimal token ledger. The browser
- * simulator and the parity tests both drive this; every revert condition and
- * error name matches the Solidity contract branch for branch.
+ * PayGuardSim: a deterministic, dependency free policy-path mirror of the
+ * PQPayGuardEscrow state machine plus a simplified token ledger. The browser
+ * simulator and the parity tests both drive this. Policy checks and error
+ * names intentionally mirror the Solidity contract; token transfer success
+ * and exact EVM execution remain the domain of the Anvil and Forge suites.
  */
 (function (root, factory) {
   let C;
@@ -252,6 +253,7 @@
         releaseNotBefore = Number.MAX_SAFE_INTEGER; // quarantined marker
       }
       if (tier !== 3 && deadline <= releaseNotBefore) fail('DeadlineBeforeUnlock');
+      if (tier !== 3 && releaseNotBefore >= s.expiry) fail('UnlockAfterSessionExpiry');
 
       // token ledger pull with allowance and balance checks
       if (this.allowance(s.payer, this.contractAddress) < amount) fail('InsufficientAllowance');

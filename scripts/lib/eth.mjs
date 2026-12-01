@@ -208,24 +208,43 @@ export class JsonRpc {
   constructor(url, opts) {
     this.url = url;
     this.fetchFn = (opts && opts.fetch) || fetch;
+    this.safeErrors = !!(opts && opts.safeErrors);
     this.id = 0;
   }
 
   async call(method, params) {
-    const res = await this.fetchFn(this.url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: ++this.id, method, params: params || [] })
-    });
-    if (!res.ok) throw new Error('RPC HTTP ' + res.status);
-    const data = await res.json();
-    if (data.error) {
-      const e = new Error(data.error.message || 'RPC error');
-      e.code = data.error.code;
-      e.data = data.error.data;
-      throw e;
+    try {
+      const res = await this.fetchFn(this.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: ++this.id, method, params: params || [] })
+      });
+      if (!res.ok) throw new Error('RPC HTTP ' + res.status);
+      const data = await res.json();
+      if (data.error) {
+        if (this.safeErrors) {
+          const e = new Error(
+            Number.isInteger(data.error.code)
+              ? 'RPC call failed (JSON-RPC code ' + data.error.code + ')'
+              : 'RPC call failed'
+          );
+          e.code = data.error.code;
+          throw e;
+        }
+        const e = new Error(data.error.message || 'RPC error');
+        e.code = data.error.code;
+        e.data = data.error.data;
+        throw e;
+      }
+      return data.result;
+    } catch (err) {
+      if (!this.safeErrors) throw err;
+      if (err && typeof err.message === 'string' &&
+          (/^RPC HTTP [0-9]+$/.test(err.message) || /^RPC call failed/.test(err.message))) {
+        throw err;
+      }
+      throw new Error('RPC request failed');
     }
-    return data.result;
   }
 
   chainId() { return this.call('eth_chainId').then((h) => Number(BigInt(h))); }
@@ -272,8 +291,24 @@ export function normalizeHexData(hex, label) {
 }
 
 /*
+ * Deployment endpoints are secret-bearing configuration, not evidence. The
+ * public default may be named exactly; every override gets one fixed label.
+ */
+export function deploymentRpcLabel(url, defaultUrl) {
+  return String(url) === String(defaultUrl) ? String(defaultUrl) : 'custom RPC';
+}
+
+function throwBroadcastFailure(kind, signed, err) {
+  const e = new Error(kind + ' broadcast failed; signed transaction id ' + signed.hash);
+  e.txHash = signed.hash;
+  e.cause = err;
+  throw e;
+}
+
+/*
  * Deploy bytecode with abi encoded constructor args appended. Returns
- * { address, txHash, receipt }.
+ * { address, txHash, receipt }. Gas estimation fails closed: a node that
+ * cannot estimate creation execution never gets a guessed substitute limit.
  */
 export async function deployContract(rpc, privKey, chainId, bytecode, constructorTypes, constructorArgs) {
   const deployer = privateKeyToAddress(privKey);
@@ -284,14 +319,21 @@ export async function deployContract(rpc, privKey, chainId, bytecode, constructo
   try {
     gasLimit = await rpc.estimateGas({ from: deployer, data: '0x' + initData });
     gasLimit = gasLimit + gasLimit / 5n;
-  } catch {
-    gasLimit = 4_000_000n;
+  } catch (err) {
+    const e = new Error('deployment gas estimation failed');
+    e.cause = err;
+    throw e;
   }
   const signed = await signLegacyTransaction(privKey, {
     nonce, gasPrice, gasLimit, to: null, value: 0n,
     data: '0x' + initData, chainId
   });
-  const txHash = await rpc.sendRaw(signed.raw);
+  let txHash;
+  try {
+    txHash = await rpc.sendRaw(signed.raw);
+  } catch (err) {
+    throwBroadcastFailure('deployment', signed, err);
+  }
   const receipt = await rpc.waitForReceipt(txHash);
   if (receipt.status !== '0x1') throw new Error('deploy reverted: ' + txHash);
   return { address: receipt.contractAddress, txHash, receipt, deployer };
@@ -310,14 +352,19 @@ export async function sendCall(rpc, privKey, chainId, to, signature, args) {
     gasLimit = await rpc.estimateGas({ from: sender, to, data });
     gasLimit = gasLimit + gasLimit / 4n;
   } catch (err) {
-    const e = new Error('gas estimation failed for ' + signature + ': ' + err.message);
+    const e = new Error('gas estimation failed for ' + signature);
     e.cause = err;
     throw e;
   }
   const signed = await signLegacyTransaction(privKey, {
     nonce, gasPrice, gasLimit, to, value: 0n, data, chainId
   });
-  const txHash = await rpc.sendRaw(signed.raw);
+  let txHash;
+  try {
+    txHash = await rpc.sendRaw(signed.raw);
+  } catch (err) {
+    throwBroadcastFailure('call', signed, err);
+  }
   const receipt = await rpc.waitForReceipt(txHash);
   if (receipt.status !== '0x1') {
     const e = new Error('call reverted: ' + signature + ' tx ' + txHash);

@@ -68,7 +68,7 @@ beyond `keccak256` and an ERC-20 interface.
 ## Commitment scheme
 
 ```
-attestationHash = SHA256("PQPG-ATTEST" || canonical(score report))
+attestationHash = SHA256("pq-payguard-attestation:" || canonical(score report))
 commitmentHash  = keccak256(abi.encode(
     block.chainid, address(this), sessionId,
     payer, recipient, amount, score, attestationHash, deadline))
@@ -135,8 +135,10 @@ CH.explorerTxUrl(txHash); CH.explorerAddressUrl(contract);
 ```
 
 `sim.js` (`PayGuardSim`) exposes the same method names as the contract and
-throws `SimError` with the exact Solidity revert names, so the browser demo
-and `test/` exercise the same branches the EVM does.
+throws `SimError` with matching policy-path revert names. It is a policy-path
+mirror with a simplified token ledger, not a byte-level EVM; the browser demo
+uses it for interactive policy exploration while Anvil and Forge exercise real
+bytecode.
 
 ## Verification chain
 
@@ -148,8 +150,8 @@ and `test/` exercise the same branches the EVM does.
 | JS suites | risk, abi, keccak, commitment, sim, rpc, signing, attacks, receipts, UI wiring | `test/*.test.js` |
 | anvil parity | JS calldata + commitment against real EVM bytecode | `test/anvil.test.js` |
 | compliance | dashes, vendor names, secrets, scope disclosures | `test/compliance.test.js` |
-| browser audit | headless render, all six attacks, overflow, bookmarks | `scripts/browser-check.mjs` |
-| preflight | env, key format, toolchain, live chain id, block, token | `scripts/qday-preflight.mjs` |
+| browser audit | headless render, five defense checks plus the toy illustration, overflow, bookmarks | `scripts/browser-check.mjs` |
+| preflight | env, key format, toolchain, advancing chain, official token identity, creation gas and fee coverage | `scripts/qday-preflight.mjs` |
 
 ## Known constraints
 

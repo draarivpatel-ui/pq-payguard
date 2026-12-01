@@ -522,12 +522,14 @@ html[data-theme="light"] .meter-zone.z3 { background: color-mix(in srgb, var(--c
   box-shadow: inset 0 2px 0 var(--atk-tone); transition: box-shadow 0.2s ease;
 }
 .atk-card:has(.verdict-rejected, .verdict-blocked, .verdict-protected) { --atk-tone: var(--good); }
-.atk-card:has(.verdict-compromised) { --atk-tone: var(--critical); }
+.atk-card:has(.verdict-compromised, .verdict-failed) { --atk-tone: var(--critical); }
+.atk-card:has(.verdict-illustrated) { --atk-tone: var(--warning); }
 .atk-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; }
 .atk-head h3 { margin: 0; font-size: 14.5px; line-height: 1.35; flex: 1 1 140px; }
 .verdict { --tone: var(--muted); }
 .verdict-rejected, .verdict-blocked, .verdict-protected { --tone: var(--good); }
-.verdict-compromised { --tone: var(--critical); }
+.verdict-compromised, .verdict-failed { --tone: var(--critical); }
+.verdict-illustrated { --tone: var(--warning); }
 .atk-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .atk-steps:empty { display: none; }
 .atk-steps li {

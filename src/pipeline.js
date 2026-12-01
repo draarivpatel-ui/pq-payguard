@@ -58,6 +58,7 @@
     'merkle-tamper': 'merkle tamper'
   });
   const HELD = ['REJECTED', 'BLOCKED', 'PROTECTED'];
+  const DEFENSE_ATTACKS = ['replay', 'domain', 'leaf-reuse', 'merkle-tamper', 'limit-bypass'];
 
   // Same bounds as src/risk.js and PQPayGuardEscrow.sol.
   function tierOf(score) {
@@ -139,6 +140,8 @@
       const delay = tier === 0 ? 0 : (tier === 1 ? s.mediumDelay : s.highDelay);
       add('deadline after unlock', p.deadlineSecs > delay, 'DeadlineBeforeUnlock',
         'unlock ' + fmtDuration(delay) + ', deadline ' + fmtDuration(p.deadlineSecs));
+      add('unlock before session expiry', p.now + delay < s.expiry, 'UnlockAfterSessionExpiry',
+        'unlock ' + fmtDuration(delay) + ', session expires in ' + fmtDuration(s.expiry - p.now));
     }
     if (p.allowance !== undefined && p.allowance !== null) {
       add('allowance covers amount', amt !== null && amt <= p.allowance, 'InsufficientAllowance',
@@ -165,7 +168,7 @@
       return {
         id, label: ATTACK_LABEL[id],
         verdict: v || 'not run',
-        tone: !v ? 'idle' : (HELD.indexOf(v) !== -1 ? 'ok' : 'bad')
+        tone: !v ? 'idle' : (HELD.indexOf(v) !== -1 ? 'ok' : (v === 'ILLUSTRATED' ? 'warn' : 'bad'))
       };
     });
   }
@@ -195,8 +198,8 @@
     }
     const counts = r.passed + '/' + r.total + ' checks';
     if (r.state === 'verified') {
-      return { chip: { text: 'verified', tone: 'ok' },
-        line: counts + (r.leaf !== null && r.leaf !== undefined ? ', signed on leaf ' + r.leaf : '') };
+      return { chip: { text: r.label || 'digest matches', tone: 'ok' },
+        line: counts + (r.leaf !== null && r.leaf !== undefined ? ', demo signature leaf ' + r.leaf : ', unsigned digest consistency only') };
     }
     return { chip: { text: r.tampered ? 'tamper rejected' : 'rejected', tone: 'bad' },
       line: (r.total - r.passed) + ' of ' + r.total + ' checks failed' + (r.tampered ? ' on the tampered copy' : '') };
@@ -280,7 +283,7 @@
     else if (tier === 2) decision = { text: 'Next escrow: timelocked ' + fmtDuration(s.highDelay) + ' plus guardian co-sign', tone: 'high' };
     else decision = { text: 'Next escrow: quarantined, payer reclaims', tone: 'bad' };
 
-    const all = Object.keys(ATTACK_STAGE);
+    const all = DEFENSE_ATTACKS;
     const ran = all.filter((id) => i.attacks && i.attacks[id]);
     const held = ran.filter((id) => HELD.indexOf(i.attacks[id]) !== -1);
     const defenses = { ran: ran.length, held: held.length, total: all.length };

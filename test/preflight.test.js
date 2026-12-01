@@ -10,8 +10,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, writeFileSync, rmSync, readFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } = require('node:fs');
+const { join, dirname } = require('node:path');
 const { tmpdir } = require('node:os');
 
 let pf;
@@ -28,8 +28,14 @@ const TUSD8 = '0x456569838f1d43009A91ebA4263147Afd7233483';
 
 function tmpRepo(t, files) {
   const dir = mkdtempSync(join(tmpdir(), 'pqpg-pref-'));
-  for (const [name, content] of Object.entries(files || {})) {
-    writeFileSync(join(dir, name), content);
+  const fixture = Object.assign({
+    'contracts/PQPayGuardEscrow.sol': '// minimal fixture; spawn is stubbed in these tests\n',
+    'out/PQPayGuardEscrow.sol/PQPayGuardEscrow.json': JSON.stringify({ bytecode: { object: '0x6000' } }) + '\n'
+  }, files || {});
+  for (const [name, content] of Object.entries(fixture)) {
+    const file = join(dir, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
   }
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -54,6 +60,10 @@ function fakeFetch(handlers) {
 }
 
 const U8_6 = '0x' + '0'.repeat(63) + '6';
+const TUSD8_SYMBOL = '0x' +
+  '20'.padStart(64, '0') +
+  '5'.padStart(64, '0') +
+  '7455534438'.padEnd(64, '0');
 
 function assertNoCommands(r) {
   assert.equal(r.commands.deploy, null);
@@ -83,11 +93,19 @@ function runRpcProbe(t, fetchImpl, rpcUrl) {
   });
 }
 
+let nextGoodBlock = 0x3c144b;
 const GOOD_NET = {
   'eth_chainId': async () => '0xabe5',
-  'eth_blockNumber': async () => '0x3c144b',
-  'eth_call': async () => U8_6,
-  'eth_getBalance': async () => '0xde0b6b3a7640000'
+  'eth_blockNumber': async () => '0x' + (nextGoodBlock++).toString(16),
+  'eth_call': async (params) => {
+    const data = params && params[0] && params[0].data;
+    if (data === '0x95d89b41') return TUSD8_SYMBOL;
+    return U8_6;
+  },
+  'eth_getCode': async () => '0x6000',
+  'eth_getBalance': async () => '0xde0b6b3a7640000',
+  'eth_gasPrice': async () => '0x3b9aca00',
+  'eth_estimateGas': async () => '0xf4240'
 };
 
 test('PREF 01: parseEnvText handles comments, quotes and junk lines', () => {
@@ -143,7 +161,7 @@ test('PREF 04: offline mode skips every RPC probe', async (t) => {
     cwd: dir, env: { QDAY_PRIVATE_KEY: DEV_KEY }, spawn: spawnOk(), offline: true
   });
   const skipped = r.checks.filter((c) => c.status === 'SKIP').map((c) => c.id);
-  assert.deepEqual(skipped, ['rpc-chain', 'rpc-block', 'token', 'balance']);
+  assert.deepEqual(skipped, ['rpc-chain', 'rpc-block', 'token', 'balance', 'deploy-gas']);
   assert.equal(r.ok, true);
   assert.equal(r.deployer, DEV_ADDR);
 });
@@ -176,6 +194,9 @@ test('PREF 06: full live-shaped probe passes against a stub RPC', async (t) => {
   assert.equal(byId.token.status, 'PASS');
   assert.equal(byId.balance.status, 'PASS');
   assert.match(byId.balance.detail, /1 tQDAY/);
+  assert.equal(byId.artifact.status, 'PASS');
+  assert.equal(byId['deploy-gas'].status, 'PASS');
+  assert.match(byId['deploy-gas'].detail, /creation estimate 1000000 gas/);
 });
 
 test('PREF 07: wrong chain id fails loudly', async (t) => {
@@ -211,6 +232,7 @@ test('PREF 08: unreachable RPC degrades to FAIL plus skips, no crash', async (t)
   assert.ok(!byId['rpc-chain'].detail.includes('upstream network detail'));
   assert.equal(byId['rpc-block'].status, 'SKIP');
   assert.equal(byId.balance.status, 'SKIP');
+  assert.equal(byId['deploy-gas'].status, 'SKIP');
 });
 
 test('PREF 09: zero gas balance is a FAIL that suppresses deploy commands', async (t) => {
@@ -666,4 +688,93 @@ test('PREF 27: arbitrary fallback errors emit fixed text without HTTP digits or 
     assert.ok(!output.includes('secret-99'), 'report leaked the upstream query secret');
   }
   assertNoCommands(r);
+});
+
+test('PREF 28: a frozen block number is not readiness evidence', async (t) => {
+  const dir = tmpRepo(t, { '.env.example': 'x\n' });
+  const r = await pf.runPreflight({
+    cwd: dir,
+    env: { QDAY_PRIVATE_KEY: DEV_KEY },
+    spawn: spawnOk(),
+    fetchImpl: fakeFetch(Object.assign({}, GOOD_NET, { 'eth_blockNumber': async () => '0x3c144b' })),
+    blockPollMs: 1,
+    blockPollAttempts: 3
+  });
+  const block = r.checks.find((c) => c.id === 'rpc-block');
+  assert.equal(block.status, 'FAIL');
+  assert.match(block.detail, /did not advance/);
+  assert.equal(r.ok, false);
+  assertNoCommands(r);
+});
+
+test('PREF 29: a syntactically valid token override is not the contest-pinned token', async (t) => {
+  const override = '0x' + '11'.repeat(20);
+  const dir = tmpRepo(t, { '.env.example': 'x\n' });
+  const r = await pf.runPreflight({
+    cwd: dir,
+    env: { QDAY_PRIVATE_KEY: DEV_KEY, QDAY_TUSD8: override },
+    spawn: spawnOk(),
+    fetchImpl: fakeFetch(GOOD_NET)
+  });
+  const token = r.checks.find((c) => c.id === 'token');
+  assert.equal(token.status, 'FAIL');
+  assert.match(token.detail, /not the official contest tUSD8 token/);
+  assert.equal(r.ok, false);
+  assertNoCommands(r);
+});
+
+test('PREF 30: creation gas estimation failure is fatal and fixed-text', async (t) => {
+  const dir = tmpRepo(t, { '.env.example': 'x\n' });
+  const r = await pf.runPreflight({
+    cwd: dir,
+    env: { QDAY_PRIVATE_KEY: DEV_KEY },
+    spawn: spawnOk(),
+    fetchImpl: fakeFetch(Object.assign({}, GOOD_NET, {
+      'eth_estimateGas': async () => new Error('upstream secret estimation detail')
+    }))
+  });
+  const gas = r.checks.find((c) => c.id === 'deploy-gas');
+  assert.equal(gas.status, 'FAIL');
+  assert.match(gas.detail, /creation gas estimation failed: RPC request failed/);
+  assert.ok(!gas.detail.includes('upstream secret'));
+  assert.equal(r.ok, false);
+  assertNoCommands(r);
+});
+
+test('PREF 31: positive but insufficient gas money fails the deployment fee check', async (t) => {
+  const dir = tmpRepo(t, { '.env.example': 'x\n' });
+  const r = await pf.runPreflight({
+    cwd: dir,
+    env: { QDAY_PRIVATE_KEY: DEV_KEY },
+    spawn: spawnOk(),
+    fetchImpl: fakeFetch(Object.assign({}, GOOD_NET, { 'eth_getBalance': async () => '0x1' }))
+  });
+  assert.equal(r.checks.find((c) => c.id === 'balance').status, 'PASS');
+  const gas = r.checks.find((c) => c.id === 'deploy-gas');
+  assert.equal(gas.status, 'FAIL');
+  assert.match(gas.detail, /exceeds deployer balance/);
+  assert.equal(r.ok, false);
+  assertNoCommands(r);
+});
+
+test('PREF 32: creation estimation uses the artifact bytecode and resolved constructor token', async (t) => {
+  const dir = tmpRepo(t, { '.env.example': 'x\n' });
+  let seenTx = null;
+  const net = Object.assign({}, GOOD_NET, {
+    'eth_estimateGas': async (params) => {
+      seenTx = params[0];
+      return '0xf4240';
+    }
+  });
+  const r = await pf.runPreflight({
+    cwd: dir,
+    env: { QDAY_PRIVATE_KEY: DEV_KEY },
+    spawn: spawnOk(),
+    fetchImpl: fakeFetch(net)
+  });
+  assert.equal(r.ok, true);
+  assert.ok(seenTx, 'estimateGas was not called');
+  assert.equal(seenTx.from, DEV_ADDR);
+  assert.ok(seenTx.data.startsWith('0x6000'), 'artifact bytecode missing');
+  assert.ok(seenTx.data.endsWith(TUSD8.slice(2).toLowerCase().padStart(64, '0')), 'constructor token mismatch');
 });

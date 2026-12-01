@@ -281,6 +281,44 @@ contract PQPayGuardEscrowTest is TestBase {
         escrow.createEscrow(sid, recipient, 100_000_000, 45, att, com, dl);
     }
 
+
+    function testUnlockAtOrAfterSessionExpiryReverts() public {
+        vm.prank(payer);
+        uint256 sid = escrow.createSession(
+            address(0), guardian, 500_000_000, 2_000_000_000, uint64(T0 + 900), MED, HIGH
+        );
+        bytes32 att = _att();
+        // Equality boundary: medium unlock is exactly the session expiry.
+        uint64 dl = uint64(T0 + 1001);
+        bytes32 comEq = _commit(sid, recipient, 100_000_000, 45, att, dl);
+        vm.prank(payer);
+        vm.expectRevert(PQPayGuardEscrow.UnlockAfterSessionExpiry.selector);
+        escrow.createEscrow(sid, recipient, 100_000_000, 45, att, comEq, dl);
+
+        // One second of live release window is enough.
+        vm.prank(payer);
+        uint256 sidOk = escrow.createSession(
+            address(0), guardian, 500_000_000, 2_000_000_000, uint64(T0 + 1001), MED, HIGH
+        );
+        bytes32 comOk = _commit(sidOk, recipient, 100_000_000, 45, att, dl);
+        vm.prank(payer);
+        uint256 eid = escrow.createEscrow(sidOk, recipient, 100_000_000, 45, att, comOk, dl);
+        assertEq(escrow.getEscrow(eid).releaseNotBefore, uint64(T0 + MED), "medium unlock before expiry");
+    }
+
+    function testHighUnlockAfterSessionExpiryReverts() public {
+        vm.prank(payer);
+        uint256 sid = escrow.createSession(
+            address(0), guardian, 500_000_000, 2_000_000_000, uint64(T0 + 1000), 0, HIGH
+        );
+        bytes32 att = _att();
+        uint64 dl = uint64(T0 + HIGH + 10);
+        bytes32 com = _commit(sid, recipient, 100_000_000, 70, att, dl);
+        vm.prank(payer);
+        vm.expectRevert(PQPayGuardEscrow.UnlockAfterSessionExpiry.selector);
+        escrow.createEscrow(sid, recipient, 100_000_000, 70, att, com, dl);
+    }
+
     function testCreateOnPausedRevokedExpiredSession() public {
         uint256 sid = _session();
         uint64 dl = uint64(T0 + 1 days);

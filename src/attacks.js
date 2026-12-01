@@ -2,8 +2,8 @@
  * Adversarial attack and defense playground for PQ PayGuard.
  *
  * Six concrete attack scenarios executed live against the real modules:
- * contract level attacks run through PayGuardSim, the same state machine
- * mirror the anvil suite proves against real EVM bytecode, and signature
+ * contract level attacks run through PayGuardSim, a policy-path mirror
+ * checked against real EVM bytecode in the Anvil suite, and signature
  * level attacks run through the hash based signature lab in pqsig.js.
  * Every step records the real error code or cryptographic verdict, so the
  * page shows actual behavior, not canned strings.
@@ -92,6 +92,16 @@
     steps.push({ kind, label, detail: detail === undefined ? '' : String(detail) });
   }
 
+  function derivedVerdict(assertions, passVerdict) {
+    return assertions.every((x) => x === true) ? passVerdict : 'FAILED';
+  }
+
+  function verdictSummary(passVerdict, verdict, positive) {
+    return verdict === passVerdict
+      ? positive
+      : 'FAILED: at least one live assertion produced an unexpected result; inspect the failing steps instead of treating this demo as evidence.';
+  }
+
   // ======================================================================
   // 1. Signature / transaction replay
   // ======================================================================
@@ -114,12 +124,23 @@
       'attacker replays the captured createEscrow calldata as themselves',
       'session actor check fires first: ' + r2);
 
-    const eid2 = code(() => s.createEscrow(A.payer, sid, input));
+    let payerReplayOk = false;
+    let payerReplayDetail = '';
+    try {
+      const before = s.nextEscrowId;
+      const replayedId = s.createEscrow(A.payer, sid, input);
+      const replayedEscrow = s.escrows.get(replayedId);
+      payerReplayOk = replayedId === before && replayedEscrow.recipient === A.recipient &&
+        replayedEscrow.amount === input.amount;
+      payerReplayDetail = payerReplayOk
+        ? 'replayed call funded id ' + replayedId + ', funds stay locked to ' + sh(A.recipient, 10)
+        : 'replayed call produced unexpected escrow fields';
+    } catch (e) {
+      payerReplayDetail = 'unexpected replay revert: ' + (e.code || e.message || e);
+    }
     step(steps, 'info',
       'a payer-side verbatim replay can only open another escrow to the same bound recipient',
-      eid2 === null
-        ? 'replayed call funded id ' + (s.nextEscrowId - 1) + ', funds stay locked to ' + sh(A.recipient, 10)
-        : 'unexpected: ' + eid2);
+      payerReplayDetail);
 
     const w = new PQ.HashWallet({ height: 2, seed: K.keccak256(K.utf8Bytes('pqpg-attack-replay')) });
     const m1 = K.keccak256(K.utf8Bytes('pay merchant A 100 tUSD8'));
@@ -130,11 +151,18 @@
       'attacker replays the one time signature over a different message',
       'OTS verify on a swapped digest: ' + (replayed.ok ? 'ACCEPTED' : replayed.reason));
 
+    const verdict = derivedVerdict([
+      r1 === 'EscrowNotFunded',
+      r2 === 'NotSessionActor',
+      payerReplayOk,
+      replayed.ok === false
+    ], 'REJECTED');
     return {
       id: 'replay',
       name: 'Signature replay',
-      verdict: 'REJECTED',
-      summary: 'Consumed escrow ids, session actor checks and one time leaf semantics each make a captured payload worthless on replay.',
+      verdict,
+      summary: verdictSummary('REJECTED', verdict,
+        'Consumed escrow ids, session actor checks and one time leaf semantics each make a captured payload worthless on replay.'),
       steps
     };
   }
@@ -181,11 +209,17 @@
       'same calldata replayed under a different session id',
       'session id is inside the preimage: ' + r3);
 
+    const verdict = derivedVerdict([
+      r1 === 'CommitmentMismatch',
+      r2 === 'CommitmentMismatch',
+      r3 === 'CommitmentMismatch'
+    ], 'REJECTED');
     return {
       id: 'domain',
       name: 'Cross-chain / cross-vault domain forgery',
-      verdict: 'REJECTED',
-      summary: 'chainid, the escrow address and the session id are inside the keccak preimage the contract recomputes, so a commitment only validates in its own domain.',
+      verdict,
+      summary: verdictSummary('REJECTED', verdict,
+        'chainid, the escrow address and the session id are inside the keccak preimage the contract recomputes, so a commitment only validates in its own domain.'),
       steps
     };
   }
@@ -246,11 +280,18 @@
     step(steps, 'info', 'wallet state after the guard fired',
       'usedBitmap[0]=' + w.usedBitmap[0] + ', nextLeaf=' + w.nextLeaf + ', remaining=' + w.remaining());
 
+    const verdict = derivedVerdict([
+      r1 === 'LeafReused',
+      r2 === 'LeafOutOfBounds',
+      w.usedBitmap[0] === 1,
+      w.nextLeaf === 1
+    ], 'BLOCKED');
     return {
       id: 'leaf-reuse',
       name: 'One-time key leaf reuse',
-      verdict: 'BLOCKED',
-      summary: 'The used leaf bitmap plus the monotonic counter refuse a second spend on a consumed leaf, the exact failure that bleeds Lamport preimages when a stateful wallet is misused.',
+      verdict,
+      summary: verdictSummary('BLOCKED', verdict,
+        'The used leaf bitmap plus the monotonic counter refuse a second spend on a consumed leaf, the exact failure that bleeds Lamport preimages when a stateful wallet is misused.'),
       steps
     };
   }
@@ -303,11 +344,13 @@
         blocked ? 'verify failed closed: ' + r.reason : 'ACCEPTED - unexpected');
     }
 
+    const verdict = derivedVerdict([rejected === tries.length], 'REJECTED');
     return {
       id: 'merkle-tamper',
       name: 'Merkle proof tampering',
-      verdict: 'REJECTED',
-      summary: rejected + '/' + tries.length + ' tampered bundles fail closed: every sibling, index and direction bit is checked against the on-chain style root.',
+      verdict,
+      summary: verdictSummary('REJECTED', verdict,
+        rejected + '/' + tries.length + ' tampered bundles fail closed: every sibling, index and direction bit is checked against the on-chain style root.'),
       steps
     };
   }
@@ -338,8 +381,24 @@
       sessionId: sid, payer: A.payer, recipient: A.recipient,
       amountRaw: 250_000_000n, riskScore: 78, attestationHash: att, deadline: T0 + 86400
     });
-    step(steps, 'setup', 'what an observer sees pre-tx: only the keccak commitment',
-      'commitment ' + sh(realCommit));
+    step(steps, 'setup', 'what an observer can verify pre-tx: the keccak commitment digest',
+      'commitment ' + sh(realCommit) + '; the digest binds supplied fields but does not hide them once calldata or events are published');
+
+    let honestFunded = false;
+    try {
+      const honestId = s.createEscrow(A.payer, sid, {
+        recipient: A.recipient, amount: 250_000_000n, riskScore: 78,
+        attestationHash: att, commitmentHash: realCommit, deadline: T0 + 86400
+      });
+      const honest = s.escrows.get(honestId);
+      honestFunded = honest.recipient === A.recipient && honest.amount === 250_000_000n && honest.riskScore === 78;
+      step(steps, honestFunded ? 'info' : 'compromised',
+        'honest payer funds the committed payment',
+        'recipient, amount and score remain visible in the escrow record; the commitment is a binding check, not a hiding or key-protection mechanism');
+    } catch (e) {
+      step(steps, 'compromised', 'honest payer funds the committed payment',
+        'unexpected failure: ' + (e.code || e.message || e));
+    }
 
     // Attacker guesses the score and tries to open the escrow with a forged
     // attestation body; the preimage hides it.
@@ -366,12 +425,17 @@
       'attacker submits the captured commitment to redirect funds to themselves',
       'the payer field inside the preimage rejects them first: ' + r);
 
+    const commitmentOk = matched === 0 && r === 'NotSessionActor' && honestFunded;
+    const ecdsaOk = recovered === secret;
+    const verdict = derivedVerdict([ecdsaOk, commitmentOk], 'ILLUSTRATED');
     return {
       id: 'shor-drain',
-      name: 'Shor exposed-pubkey drain vs commit protection',
-      verdict: 'PROTECTED',
-      ecdsaVerdict: 'COMPROMISED',
-      summary: 'An exposed ECDSA key falls to a discrete log solver, while PQ PayGuard puts only a keccak commitment on chain: no public key to attack, and the score inside the preimage cannot be swapped.',
+      name: 'Toy discrete-log drain and commitment binding',
+      verdict,
+      ecdsaVerdict: derivedVerdict([ecdsaOk], 'TOY KEY COMPROMISED'),
+      commitmentVerdict: derivedVerdict([commitmentOk], 'BINDING VERIFIED'),
+      summary: verdictSummary('ILLUSTRATED', verdict,
+        'The toy curve private key is recovered in a deliberately tiny discrete-log illustration. The escrow commitment only binds the supplied chain, contract, session, payer, recipient, amount, score, attestation hash and deadline. It does not hide transaction fields after publication and does not protect a compromised signing key.'),
       steps
     };
   }
@@ -422,11 +486,22 @@
     step(steps, r8 === 'NotSessionPayer' ? 'blocked' : 'info',
       'even the session operator cannot touch the admin path', r8);
 
+    const verdict = derivedVerdict([
+      r1 === 'PerTxCapExceeded',
+      r2 === 'CumulativeCapExceeded',
+      r3 === 'TimelockActive',
+      r4 === 'GuardianApprovalMissing',
+      r5 === 'NotGuardian',
+      r6 === 'NotPayer',
+      r7 === 'NotSessionPayer',
+      r8 === 'NotSessionPayer'
+    ], 'BLOCKED');
     return {
       id: 'limit-bypass',
       name: 'Spending limit / guardian bypass',
-      verdict: 'BLOCKED',
-      summary: 'Every cap, co-sign, timelock and admin gate fires in order: caps bound the spend, the guardian binds the high tier release and only the payer touches session policy.',
+      verdict,
+      summary: verdictSummary('BLOCKED', verdict,
+        'Every cap, co-sign, timelock and admin gate fires in order: caps bound the spend, the guardian binds the high tier release and only the payer touches session policy.'),
       steps
     };
   }

@@ -47,7 +47,10 @@
     var card = document.querySelector('.atk-card[data-attack="' + res.id + '"]');
     if (!card) return;
     var v = card.querySelector('[data-verdict]');
-    var label = res.verdict + (res.ecdsaVerdict ? ' / ecdsa ' + res.ecdsaVerdict : '');
+    var extras = [];
+    if (res.ecdsaVerdict) extras.push('toy ecdsa ' + res.ecdsaVerdict);
+    if (res.commitmentVerdict) extras.push('commitment ' + res.commitmentVerdict);
+    var label = res.verdict + (extras.length ? ' / ' + extras.join(' / ') : '');
     v.textContent = label;
     v.className = 'verdict verdict-' + res.verdict.toLowerCase();
     var ol = card.querySelector('.atk-steps');
@@ -95,9 +98,14 @@
       attackResults[r.id] = r;
       renderAttack(r);
     });
-    status.textContent = results.filter(function (r) {
-      return ['REJECTED', 'BLOCKED', 'PROTECTED'].indexOf(r.verdict) !== -1;
-    }).length + '/6 defenses held';
+    var defenseIds = ['replay', 'domain', 'leaf-reuse', 'merkle-tamper', 'limit-bypass'];
+    var held = results.filter(function (r) {
+      return defenseIds.indexOf(r.id) !== -1 && ['REJECTED', 'BLOCKED', 'PROTECTED'].indexOf(r.verdict) !== -1;
+    }).length;
+    var failed = results.filter(function (r) { return r.verdict === 'FAILED'; }).length;
+    status.textContent = held + '/5 defense checks held' +
+      (failed ? ', ' + failed + ' unexpected failure' + (failed === 1 ? '' : 's') : '') +
+      '; Shor panel is a toy illustration';
     status.className = 'net-status ok';
     say('All six attacks executed');
     return results;
@@ -188,7 +196,7 @@
     var passed = v.checks.filter(function (c) { return c.ok; }).length;
     receiptState = Object.assign({
       state: v.ok ? 'verified' : 'failed', passed: passed, total: v.checks.length,
-      leaf: null, tampered: false
+      leaf: null, tampered: false, label: v.verdictLabel
     }, extra || {});
     emit('receipt');
   }
@@ -261,11 +269,11 @@
       $('rcpt-digest').textContent = rec.digest;
       renderChecks(lastVerify.checks);
       ['btn-rcpt-json', 'btn-rcpt-csv', 'btn-rcpt-md'].forEach(function (id) { $(id).disabled = false; });
-      status.textContent = 'signed on wots leaf ' + rec.signature.leafIndex +
+      status.textContent = lastVerify.verdictLabel + ' on wots leaf ' + rec.signature.leafIndex +
         ' (' + w.remaining() + ' leaves left)';
       status.className = 'net-status ok';
       noteReceipt(lastVerify, { leaf: rec.signature.leafIndex });
-      say('Receipt signed and verified');
+      say('Receipt signature consistency checked');
     } catch (e) {
       status.textContent = String(e && e.message || e);
       status.className = 'net-status err';
@@ -300,11 +308,11 @@
     }
     var v = await RC.verifyReceipt(rec);
     renderChecks(v.checks);
-    status.textContent = v.ok ? 'receipt verified' : 'verification FAILED' + (tamper ? ' (as expected)' : '');
+    status.textContent = v.ok ? v.verdictLabel : 'verification FAILED' + (tamper ? ' (as expected)' : '');
     status.className = 'net-status ' + (v.ok ? 'ok' : 'err');
     // a pasted receipt may come from another wallet, so its leaf is not marked on this wallet's map
     noteReceipt(v, { tampered: !!tamper });
-    say(v.ok ? 'Receipt verified' : 'Receipt rejected');
+    say(v.ok ? v.verdictLabel : 'Receipt rejected');
   }
 
   $('btn-rcpt-verify').addEventListener('click', function () { verifyTextarea(false); });

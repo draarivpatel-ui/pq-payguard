@@ -25,7 +25,7 @@ import CH from '../src/chain.js';
 import A from '../src/abi.js';
 import {
   JsonRpc, privateKeyToAddress, isValidPrivateKey,
-  deployContract, normalizeHexData
+  deployContract, normalizeHexData, deploymentRpcLabel
 } from './lib/eth.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -56,12 +56,13 @@ console.log('deployer: ' + deployer + '  (derived, key never printed)');
 
 // ---- network ----------------------------------------------------------------
 const rpcUrl = process.env.QDAY_RPC_URL || CH.NETWORK.rpcUrl;
-const rpc = new JsonRpc(rpcUrl);
-const chainId = await rpc.chainId().catch((e) => fail('RPC unreachable at ' + rpcUrl + ': ' + e.message));
+const rpcLabel = deploymentRpcLabel(rpcUrl, CH.NETWORK.rpcUrl);
+const rpc = new JsonRpc(rpcUrl, { safeErrors: true });
+const chainId = await rpc.chainId().catch((e) => fail('RPC unreachable at ' + rpcLabel + ': ' + e.message));
 if (chainId !== CH.NETWORK.chainId) {
   fail('chain id mismatch: expected ' + CH.NETWORK.chainId + ', got ' + chainId);
 }
-console.log('chain: ' + CH.NETWORK.name + ' (id ' + chainId + ') via ' + rpcUrl);
+console.log('chain: ' + CH.NETWORK.name + ' (id ' + chainId + ') via ' + rpcLabel);
 
 const balance = await rpc.balance(deployer);
 if (balance === 0n) {
@@ -104,7 +105,7 @@ const nextSession = await rpc.ethCall(dep.address, A.encodeCall(CH.ESCROW_ABI.ne
 const summary = {
   network: CH.NETWORK.name,
   chainId: CH.NETWORK.chainId,
-  rpcUrl,
+  rpc: rpcLabel,
   contract: 'PQPayGuardEscrow',
   address: dep.address,
   deployer,
@@ -125,4 +126,6 @@ mkdirSync(outDir, { recursive: true });
 const outFile = join(outDir, 'qday-testnet.json');
 writeFileSync(outFile, JSON.stringify(summary, null, 2) + '\n');
 console.log('verification passed; summary written to ' + outFile);
-console.log('next: approve tUSD8 spend + create a session through the demo UI or scripts');
+console.log('next: run the bounded payment walkthrough, or use the demo UI for a manual session');
+console.log('  local evidence: node scripts/payment-walkthrough.mjs --local-anvil --json');
+console.log('  live after funding: QDAY_PRIVATE_KEY=... QDAY_ESCROW=' + dep.address + ' QDAY_RECIPIENT=<test recipient> node scripts/payment-walkthrough.mjs --live');

@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { createPublicAssetServer } from './lib/public-server.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CHROME = process.argv.includes('--chrome')
@@ -43,16 +44,7 @@ const MIME = {
 
 function serve() {
   return new Promise((resolve) => {
-    const srv = http.createServer((req, res) => {
-      let p = decodeURIComponent((req.url || '/').split('?')[0]);
-      if (p === '/') p = '/index.html';
-      const file = path.join(ROOT, p);
-      if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-        res.writeHead(404); res.end('nf'); return;
-      }
-      res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
-      fs.createReadStream(file).pipe(res);
-    });
+    const srv = createPublicAssetServer(ROOT);
     srv.listen(ORIGIN_PORT, '127.0.0.1', () => resolve(srv));
   });
 }
@@ -218,7 +210,7 @@ async function auditViewport(width, height, baseUrl) {
     // ---- attack demos
     const expectedVerdicts = {
       'replay': 'REJECTED', 'domain': 'REJECTED', 'leaf-reuse': 'BLOCKED',
-      'merkle-tamper': 'REJECTED', 'shor-drain': 'PROTECTED', 'limit-bypass': 'BLOCKED'
+      'merkle-tamper': 'REJECTED', 'shor-drain': 'ILLUSTRATED', 'limit-bypass': 'BLOCKED'
     };
     const atk = report.attacks || [];
     check(`${tag} all six attacks ran`, atk.length === 6, atk.map((a) => a.id).join(','));

@@ -158,6 +158,7 @@ contract PQPayGuardEscrow {
     error InvalidHash();
     error InvalidDeadline();
     error DeadlineBeforeUnlock();
+    error UnlockAfterSessionExpiry();
     error SessionUnknown();
     error SessionRevokedErr();
     error SessionPausedErr();
@@ -347,6 +348,7 @@ contract PQPayGuardEscrow {
             releaseNotBefore = type(uint64).max; // quarantined marker
         }
         if (tier != Tier.Critical && deadline <= releaseNotBefore) revert DeadlineBeforeUnlock();
+        if (tier != Tier.Critical && releaseNotBefore >= s.expiry) revert UnlockAfterSessionExpiry();
 
         // Effects before interaction.
         escrowId = nextEscrowId++;

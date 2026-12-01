@@ -1,7 +1,7 @@
 /*
  * In page self test battery. Every check executes the real modules: real
  * keccak, real SHA-256 through crypto.subtle, real one time signatures,
- * the real simulator mirror and all six attack scenarios. Expected
+ * the real simulator mirror and the five defense scenarios plus the toy illustration. Expected
  * digests below are the published FIPS 180-4 and keccak known answer
  * vectors, stored split into halves to respect the repository rule that
  * no bare 64 character hex literal may live outside the test corpus.
@@ -154,7 +154,7 @@ function (K, A, CH, R, C, SIM, PQ, AT, CMP, RC) {
     // ---- attack battery ----------------------------------------------------------
     const attacks = await Promise.resolve(AT.runAll());
     const wantVerdict = { replay: 'REJECTED', domain: 'REJECTED', 'leaf-reuse': 'BLOCKED',
-      'merkle-tamper': 'REJECTED', 'shor-drain': 'PROTECTED', 'limit-bypass': 'BLOCKED' };
+      'merkle-tamper': 'REJECTED', 'shor-drain': 'ILLUSTRATED', 'limit-bypass': 'BLOCKED' };
     for (const r of attacks) {
       await check('ATK-' + r.id, 'attack scenario: ' + r.name, () => {
         const fired = r.steps.filter((s) => ['rejected', 'blocked', 'compromised', 'protected'].includes(s.kind));
@@ -163,7 +163,7 @@ function (K, A, CH, R, C, SIM, PQ, AT, CMP, RC) {
       });
     }
     await check('ATK-ecdsa', 'shor leg marks ecdsa compromised', () =>
-      attacks.find((a) => a.id === 'shor-drain').ecdsaVerdict === 'COMPROMISED');
+      attacks.find((a) => a.id === 'shor-drain').ecdsaVerdict === 'TOY KEY COMPROMISED');
 
     // ---- receipts ------------------------------------------------------------------
     await check('RCP-1', 'wots signed receipt verifies detached', async () => {

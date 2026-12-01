@@ -73,6 +73,7 @@ test('RC 10: honest unsigned receipt verifies', async () => {
   const v = await RC.verifyReceipt(r);
   assert.equal(v.ok, true);
   assert.ok(v.checks.every((c) => c.ok));
+  assert.equal(v.verdictLabel, 'digest matches');
 });
 
 test('RC 11: honest signed receipt verifies detached', async () => {
@@ -80,8 +81,9 @@ test('RC 11: honest signed receipt verifies detached', async () => {
   const r = await RC.buildReceipt(PAYLOAD, { wallet: w, issuedAt: 100 });
   const v = await RC.verifyReceipt(r);
   assert.equal(v.ok, true);
-  assert.equal(v.checks.length, 4);
-  assert.equal(v.checks[2].name, 'one time signature valid');
+  assert.equal(v.checks.length, 3);
+  assert.equal(v.checks[2].name, 'demo signature matches supplied root');
+  assert.equal(v.verdictLabel, 'demo signature matches supplied root');
 });
 
 test('RC 12: tampered payload fails the digest check', async () => {
@@ -91,7 +93,7 @@ test('RC 12: tampered payload fails the digest check', async () => {
   t.body.payload.score = 99;
   const v = await RC.verifyReceipt(t);
   assert.equal(v.ok, false);
-  const dig = v.checks.find((c) => c.name === 'sha256 digest recomputes');
+  const dig = v.checks.find((c) => c.name === 'digest matches');
   assert.equal(dig.ok, false);
 });
 
@@ -122,7 +124,7 @@ test('RC 15: tampered merkle root fails verification', async () => {
   t.signature.merkleRoot = '0x' + '00'.repeat(32);
   const v = await RC.verifyReceipt(t);
   assert.equal(v.ok, false);
-  const leaf = v.checks.find((c) => c.name === 'merkle root anchors the leaf');
+  const leaf = v.checks.find((c) => c.name === 'demo signature matches supplied root');
   assert.equal(leaf.ok, false);
 });
 
@@ -207,7 +209,7 @@ test('RC 35: receiptToCsv contains digest and checks', async () => {
   const csv = RC.receiptToCsv(r, v);
   assert.match(csv, /"digest","0x[0-9a-f]{64}"/);
   assert.match(csv, /"signature scheme","wots"/);
-  assert.match(csv, /"one time signature valid","pass"/);
+  assert.match(csv, /"demo signature matches supplied root","pass"/);
 });
 
 test('RC 36: receiptToCsv escapes injection in payload fields', async () => {
@@ -224,7 +226,7 @@ test('RC 37: receiptToMarkdown renders a table', async () => {
   const md = RC.receiptToMarkdown(r, v);
   assert.match(md, /# PQ PayGuard verification receipt/);
   assert.match(md, /\| chain id \| 44005 \|/);
-  assert.match(md, /\| one time signature valid \| pass \|/);
+  assert.match(md, /\| demo signature matches supplied root \| pass \|/);
 });
 
 test('RC 38: markdown detail pipes are neutralized', async () => {

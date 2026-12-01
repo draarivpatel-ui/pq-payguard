@@ -154,24 +154,25 @@ non-breaking spaces and other non-shell whitespace are rejected everywhere,
 including inside quoted values and comments.
 
 ```bash
-# contracts: unit + fuzz + invariant suites (114 tests)
+# contracts: unit + fuzz + invariant suites (112 tests)
 forge test
 
 # javascript: risk, abi, keccak, commitment, simulator, rpc, signing,
 # hash-signature workbench, attack scenarios, receipts, parity vectors,
 # anvil parity against a real EVM, deploy preflight, the decision
-# pipeline view model, and compliance scans (318 tests)
+# pipeline view model, and compliance scans (336 tests)
 npm test
 
 # compile and print artifact facts
 node scripts/compile.mjs
 
-# preflight: env/key format, toolchain, live chain id, block, tUSD8 and
-# deployer balance; prints the exact deploy + verify runbook
+# preflight: env/key format, toolchain, advancing live chain, official
+# tUSD8 identity, creation-gas estimate and deployer fee coverage
+# prints the exact deploy + verify runbook only after those checks pass
 node scripts/qday-preflight.mjs
 
 # headless Chromium audit at 1440x900, 820x1180 and 390x844: console/page errors,
-# external requests, horizontal overflow, all six attacks, comparator,
+# external requests, horizontal overflow, five defense checks plus the toy illustration, comparator,
 # self tests, receipts and bookmarks (117 checks)
 node scripts/browser-check.mjs
 
@@ -179,15 +180,16 @@ node scripts/browser-check.mjs
 open index.html
 ```
 
-Together the suites total 432 tests (318 JavaScript plus 114 Foundry).
+The JavaScript and Foundry suites are run fresh before submission; use the current runner output as the source of truth.
 
 ### Deploy to Aevum testnet
 
 ```bash
-cp .env.example .env        # fill in a dedicated TESTNET-ONLY key when using .env
+[ -f .env ] || cp .env.example .env   # non-clobbering; fill in a dedicated TESTNET-ONLY key
 # Continue to deploy only if preflight exits 0 / passes.
 if node scripts/qday-preflight.mjs; then   # checks env, key, toolchain, live chain
-  # If every QDAY_* setting is exported in this shell, run:
+  # Choose exactly one configuration path. If every QDAY_* setting is
+  # exported in this shell, run:
   # node scripts/deploy-qday.mjs
   node --env-file=.env scripts/deploy-qday.mjs   # Node 20.6+, file-only QDAY_* settings
   # shell export fallback for Node 18+ only when every QDAY_* setting is in .env:
@@ -215,14 +217,15 @@ the product is built on:
   does).
 - **Merkle trees and proofs** binding one-time public keys, plus a stateful
   `HashWallet` with a used-leaf bitmap: a consumed leaf cannot sign twice.
-- **Six live attack scenarios** (`src/attacks.js`) that execute real crypto
-  against `PayGuardSim`, the contract-semantic simulator: signature replay
-  and cross-domain forgery (rejected by the chain/contract-bound
-  commitment), one-time leaf reuse (blocked by the bitmap; repeated reuse
-  leaks both preimages per bit position, shown honestly), Merkle sibling
-  tampering (rejected), a toy Shor ECDLP drain against an exposed classical
-  public key versus commitment protection (compromised vs protected), and a
-  limit/guardian bypass attempt (blocked by caps, timelocks and the
+- **Five live defense attacks plus one toy illustration** (`src/attacks.js`) that execute real crypto
+  against `PayGuardSim`, a policy-path mirror with a simplified token
+  ledger: signature replay and cross-domain forgery (rejected by the
+  chain/contract-bound commitment), one-time leaf reuse (blocked by the
+  bitmap; repeated reuse leaks both preimages per bit position, shown
+  honestly), Merkle sibling tampering (rejected), a toy discrete-log drain
+  against a deliberately tiny classical key (labeled as an illustration,
+  while the commitment is described as binding visible payment fields), and
+  a limit/guardian bypass attempt (blocked by caps, timelocks and the
   guardian requirement).
 - **Scheme comparator and key-budget planner** (`src/compare.js`): exact
   signature/public-key/proof bytes and modeled EVM gas across Merkle
@@ -232,7 +235,7 @@ the product is built on:
   domain-separated receipts signed with a WOTS key, detached verification
   in page, CSV-injection-safe exports (JSON/CSV/Markdown), and a
   checksummed `#pq=` URL-fragment codec for scenario bookmarks.
-- **In-page self-test battery** (`src/selftest.js`): 35 checks including
+- **In-page self-test battery** (`src/selftest.js`): checks including
   FIPS 180-4 SHA-256 and Keccak known-answer vectors, sign/verify round
   trips, Merkle root reconstruction, leaf-exhaustion bounds, all six
   attacks, receipt tamper detection and the bookmark codec. `?selftest`
@@ -296,6 +299,12 @@ contract performs no post-quantum signatures.
   is also the recipient could co-sign that recipient's own High-tier payment.
 - **Escape hatch.** The payer can `revokeEscrow` any funded escrow (including
   quarantined Critical ones) and gets the tokens back.
+- **Receipt boundary.** Receipt verification is an in-memory consistency
+  demo. An unsigned pass means the digest matches; a signed pass means the
+  demo signature matches the supplied root. Neither establishes issuer
+  identity nor on-chain payment evidence. On-chain funding is not protected
+  by a consumed payment nonce; repeated authorized funding can create another
+  escrow to the same recipient within session caps.
 - **Reentrancy.** All state-changing external calls are behind a guard, with
   effects before interactions, and a `ReentrantToken` mock proves the pull
   path cannot be reentered.
@@ -323,7 +332,7 @@ contract performs no post-quantum signatures.
 | ------------------ | -------- | ------------------------------------------ |
 | `QDAY_PRIVATE_KEY` | deploy   | Testnet-only deployer key (64 hex chars)   |
 | `QDAY_RPC_URL`     | optional | Override the default Aevum RPC endpoint    |
-| `QDAY_TUSD8`       | optional | Override the tUSD8 token address           |
+| `QDAY_TUSD8`       | optional | Non-contest token override; contest preflight requires official tUSD8 |
 | `PQPG_FORGE_BIN`   | optional | forge binary name/path for tests           |
 | `PQPG_ANVIL_BIN`   | optional | anvil binary name/path for tests           |
 
@@ -335,10 +344,10 @@ contracts/MockTUSD8.sol          6-decimal test token for local EVM runs
 contracts/mocks/ReentrantToken.sol  malicious token for reentrancy tests
 src/keccak.js  abi.js  chain.js  risk.js  commit.js  sim.js  rpc.js  wallet.js
 src/pqsig.js   Lamport/WOTS one-time signatures, Merkle proofs, HashWallet
-src/attacks.js six live attack scenarios vs the contract-semantic simulator
+src/attacks.js five live defense attacks plus one toy illustration vs the policy-path simulator
 src/compare.js scheme size/gas comparator + key-budget planner
 src/receipt.js SHA-256 signed receipts, CSV-safe exports, bookmark codec
-src/selftest.js 35-check in-page battery (?selftest exposes __pqpgReport)
+src/selftest.js in-page battery (?selftest exposes __pqpgReport)
 src/pipeline.js four-stage decision pipeline view (pure derive + DOM binding)
 src/ui.js + src/workbench.js + index.html + styles.css   zero-dep demo app
 scripts/lib/eth.mjs              secp256k1, RLP, EIP-155 signing, JSON-RPC

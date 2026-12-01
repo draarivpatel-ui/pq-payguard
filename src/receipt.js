@@ -95,7 +95,7 @@
       return { ok: false, checks };
     }
     const digestHex = '0x' + K.bytesToHex(digest);
-    push('sha256 digest recomputes', digestHex === String(r.digest || '').toLowerCase(),
+    push('digest matches', digestHex === String(r.digest || '').toLowerCase(),
       'stored ' + String(r.digest || 'none').slice(0, 18) + '... vs recomputed ' + digestHex.slice(0, 18) + '...');
 
     if (r.signature) {
@@ -110,14 +110,17 @@
           { leafIndex: sig.leafIndex, scheme: sig.scheme, w: sig.w, sig: sigBytes, proof }
         );
       } catch (e) { /* malformed bundle keeps detached.ok false */ }
-      push('one time signature valid', detached.ok,
-        detached.ok ? 'leaf ' + sig.leafIndex + ' of height ' + sig.treeHeight : detached.reason);
-      push('merkle root anchors the leaf',
-        detached.ok && /^0x[0-9a-f]{64}$/.test(String(sig.merkleRoot || '')),
-        'root ' + String(sig.merkleRoot || 'none').slice(0, 18) + '...');
+      push('demo signature matches supplied root', detached.ok && /^0x[0-9a-f]{64}$/.test(String(sig.merkleRoot || '')),
+        (detached.ok ? 'leaf ' + sig.leafIndex + ' of height ' + sig.treeHeight : detached.reason) +
+        '; consistency only, not issuer identity or on-chain payment proof');
     }
 
-    return { ok: checks.every((c) => c.ok), checks };
+    const ok = checks.every((c) => c.ok);
+    return {
+      ok,
+      checks,
+      verdictLabel: !ok ? 'verification failed' : (r.signature ? 'demo signature matches supplied root' : 'digest matches')
+    };
   }
 
   // ---- exports ---------------------------------------------------------------
@@ -180,8 +183,8 @@
       '| issued at | ' + b.issuedAt + ' |',
       '| digest | `' + receipt.digest + '` |',
       '| signature | ' + (receipt.signature
-        ? receipt.signature.scheme + ' leaf ' + receipt.signature.leafIndex + ' under root `' + receipt.signature.merkleRoot + '`'
-        : 'unsigned') + ' |',
+        ? receipt.signature.scheme + ' leaf ' + receipt.signature.leafIndex + ' checked only against supplied root `' + receipt.signature.merkleRoot + '`'
+        : 'unsigned digest consistency only') + ' |',
       ''
     ];
     if (verifyResult) {

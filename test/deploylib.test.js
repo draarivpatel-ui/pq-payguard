@@ -110,3 +110,71 @@ test('TX 02: same input produces identical signature (RFC 6979)', async () => {
   assert.equal(a.raw, b.raw);
   assert.equal(a.hash, b.hash);
 });
+
+test('DEPLOYSEC 01: deployment RPC labels name only the public default', async () => {
+  const pub = 'https://rpc-test.qday.info';
+  assert.equal(eth.deploymentRpcLabel(pub, pub), pub);
+  assert.equal(eth.deploymentRpcLabel('https://user:pass@example.invalid/secret?api_key=x', pub), 'custom RPC');
+  assert.equal(eth.deploymentRpcLabel(pub + '/user:pass@example.invalid', pub), 'custom RPC');
+});
+
+test('DEPLOYSEC 02: safe RPC errors never echo synthetic credential-bearing URLs', async () => {
+  const secretRpc = 'https://deployuser:deploypass@example.invalid:8443/v2/secret-path?api_key=secret99#fragsecret';
+  for (const makeFetch of [
+    async () => { throw new Error('upstream detail at ' + secretRpc); },
+    async () => ({ ok: false, status: 401, json: async () => ({}) }),
+    async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        jsonrpc: '2.0', id: 1,
+        error: { code: -32000, message: 'server echoed ' + secretRpc, data: secretRpc }
+      })
+    })
+  ]) {
+    const rpc = new eth.JsonRpc(secretRpc, { safeErrors: true, fetch: makeFetch });
+    let err = null;
+    try { await rpc.chainId(); } catch (e) { err = e; }
+    assert.ok(err, 'expected rpc failure');
+    assert.match(err.message, /^RPC (request failed|HTTP 401|call failed \(JSON-RPC code -32000\))$/);
+    for (const leak of [secretRpc, 'deployuser', 'deploypass', 'secret-path', 'secret99', 'fragsecret']) {
+      assert.ok(!err.message.includes(leak), 'leaked ' + leak);
+      assert.ok(!String(err.stack).includes(leak), 'stack leaked ' + leak);
+    }
+  }
+});
+
+test('DEPLOYSEC 03: creation gas estimation failure is fatal, never a fallback limit', async () => {
+  const calls = [];
+  const rpc = {
+    nonce: async () => 0n,
+    gasPrice: async () => 1n,
+    estimateGas: async () => {
+      calls.push('estimate');
+      throw new Error('node detail with https://user:pass@example.invalid/secret');
+    },
+    sendRaw: async () => {
+      calls.push('sendRaw');
+      return '0x' + '00'.repeat(32);
+    }
+  };
+  await assert.rejects(
+    eth.deployContract(rpc, 1n, 44005n, '0x6000', [], []),
+    /^Error: deployment gas estimation failed$/
+  );
+  assert.deepEqual(calls, ['estimate'], 'the transaction must never reach broadcast');
+});
+
+test('DEPLOYSEC 04: ambiguous broadcast failure preserves the signed transaction id', async () => {
+  const rpc = {
+    nonce: async () => 0n,
+    gasPrice: async () => 1n,
+    estimateGas: async () => 100000n,
+    sendRaw: async () => { throw new Error('RPC request failed'); }
+  };
+  let err = null;
+  try { await eth.deployContract(rpc, 1n, 44005n, '0x6000', [], []); } catch (e) { err = e; }
+  assert.ok(err);
+  assert.match(err.message, /deployment broadcast failed; signed transaction id 0x[0-9a-f]{64}/);
+  assert.match(err.txHash, /^0x[0-9a-f]{64}$/);
+});

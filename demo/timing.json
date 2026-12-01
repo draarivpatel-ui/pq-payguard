@@ -83,7 +83,7 @@
   {
    "para": 3,
    "sent": 0,
-   "text": "A deterministic local simulator mirrors the contract, same gate order and same revert names.",
+   "text": "A deterministic local simulator mirrors the contract policy paths, with a simplified token ledger and matching revert names.",
    "dur": 6.38,
    "start": 68.451
   },
@@ -139,35 +139,35 @@
   {
    "para": 5,
    "sent": 1,
-   "text": "Replay dies on consumed nonces; domain forgery, leaf reuse, merkle tampering and limit bypass fail closed.",
+   "text": "Replay dies on consumed escrow state and payer binding; domain forgery, leaf reuse, merkle tampering and limit bypass fail closed.",
    "dur": 7.268,
    "start": 113.149
   },
   {
    "para": 5,
    "sent": 2,
-   "text": "The toy Shor drain breaks the classical key in the open; the commit protected path stays safe.",
+   "text": "The toy discrete-log illustration breaks a deliberately tiny classical key; the commitment binds visible payment fields.",
    "dur": 6.34,
    "start": 120.717
   },
   {
    "para": 5,
    "sent": 3,
-   "text": "Every verdict is computed live, the same defenses Foundry proves on bytecode.",
+   "text": "Every verdict is computed live; the five defense checks are separate from the toy illustration.",
    "dur": 5.331,
    "start": 127.357
   },
   {
    "para": 6,
    "sent": 0,
-   "text": "Receipts are signed by a WOTS plus merkle wallet, the SPHINCS plus hash family.",
+   "text": "In memory receipts are signed by a WOTS plus merkle wallet, the SPHINCS plus hash family.",
    "dur": 5.328,
    "start": 133.437
   },
   {
    "para": 6,
    "sent": 1,
-   "text": "Build and sign, it verifies; a tampered copy is caught outright.",
+   "text": "Build and sign, the demo signature matches its supplied root; that is consistency evidence only, and a tampered copy is caught outright.",
    "dur": 4.314,
    "start": 139.065
   },

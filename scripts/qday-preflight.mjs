@@ -8,7 +8,7 @@
  *   1. .env / environment    QDAY_PRIVATE_KEY present and well formed
  *   2. toolchain             forge (and optionally cast) on PATH
  *   3. network               live eth_chainId == 44005 (0xabe5),
- *                            eth_blockNumber advancing, tUSD8 decimals == 6
+ *                            eth_blockNumber advancing, official tUSD8 identity
  *   4. deployer              derived address plus gas balance, so the faucet
  *                            step is verifiable before a deploy is attempted
  *
@@ -20,7 +20,8 @@
  *   node scripts/qday-preflight.mjs --json     machine readable report
  *
  * Exit code is 1 when any check fails, 0 otherwise. Safe to run offline and
- * safe to run repeatedly; it sends transactions and writes nothing.
+ * safe to run repeatedly; it sends no transactions. The compile probe writes
+ * only regenerable Foundry artifacts under out/.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -28,7 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import CH from '../src/chain.js';
 import A from '../src/abi.js';
-import { JsonRpc, privateKeyToAddress, isValidPrivateKey } from './lib/eth.mjs';
+import { JsonRpc, privateKeyToAddress, isValidPrivateKey, normalizeHexData } from './lib/eth.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -367,6 +368,35 @@ export function checkBinary(name, spawn) {
 }
 
 // ---------------------------------------------------------------------------
+// creation artifact and exact deployment payload
+// ---------------------------------------------------------------------------
+
+export function creationDataHex(bytecode, tokenAddress) {
+  const normalized = normalizeHexData(bytecode, 'PQPayGuardEscrow creation bytecode');
+  return '0x' + normalized.slice(2) + constructorArgsHex(tokenAddress).slice(2);
+}
+
+export function buildCreationArtifact(cwd, spawn) {
+  let build;
+  try {
+    build = (spawn || spawnSync)('forge', ['build'], { cwd, encoding: 'utf8' });
+  } catch {
+    return { ok: false, reason: 'forge build could not start' };
+  }
+  if (build.error || build.status !== 0) {
+    return { ok: false, reason: 'forge build failed; creation gas cannot be estimated honestly' };
+  }
+  try {
+    const artifactPath = join(cwd, 'out', 'PQPayGuardEscrow.sol', 'PQPayGuardEscrow.json');
+    const meta = JSON.parse(readFileSync(artifactPath, 'utf8'));
+    const bytecode = normalizeHexData(meta.bytecode.object, 'PQPayGuardEscrow creation bytecode');
+    return { ok: true, bytecode, bytes: (bytecode.length - 2) / 2 };
+  } catch {
+    return { ok: false, reason: 'creation artifact missing or malformed after forge build' };
+  }
+}
+
+// ---------------------------------------------------------------------------
 // network probes. All failures degrade to a status line, never a crash.
 // ---------------------------------------------------------------------------
 
@@ -413,27 +443,74 @@ export async function probeNetwork(rpcUrl, opts) {
     out.error = 'chainId probe failed: ' + formatSafeRpcError(e);
     return out;
   }
+
   try {
-    out.blockNumber = await rpc.blockNumber();
+    const first = await rpc.blockNumber();
+    out.blockNumberStart = first;
+    let latest = first;
+    const interval = o.blockPollMs !== undefined ? o.blockPollMs : (o.fetchImpl ? 5 : 1200);
+    const attempts = Math.max(2, o.blockPollAttempts || 4);
+    for (let i = 1; i < attempts && latest <= first; i++) {
+      if (interval > 0) await new Promise((resolve) => setTimeout(resolve, interval));
+      latest = await rpc.blockNumber();
+    }
+    out.blockNumber = latest;
+    out.blockAdvanced = latest > first;
+    if (!out.blockAdvanced) {
+      out.blockError = 'chain tip did not advance across ' + attempts + ' eth_blockNumber probes';
+    }
   } catch (e) {
     out.blockError = formatSafeRpcError(e);
   }
+
   if (o.tokenAddress === null) {
     out.tokenSkipped = true;
   } else {
+    const tokenAddress = o.tokenAddress || CH.TUSD8.address;
     try {
-      const tokenAddress = o.tokenAddress || CH.TUSD8.address;
-      const raw = await rpc.ethCall(tokenAddress, A.encodeCall(CH.TOKEN_ABI.decimals, []));
-      out.tusd8Decimals = Number(A.decodeArgs(['uint8'], raw)[0]);
+      const code = await rpc.call('eth_getCode', [tokenAddress, 'latest']);
+      out.tokenHasCode = typeof code === 'string' && code !== '0x' && /^0x[0-9a-fA-F]+$/.test(code);
     } catch (e) {
-      out.tusd8Error = formatSafeRpcError(e);
+      out.tokenError = formatSafeRpcError(e);
+    }
+    if (!out.tokenError) {
+      try {
+        const raw = await rpc.ethCall(tokenAddress, A.encodeCall(CH.TOKEN_ABI.decimals, []));
+        out.tusd8Decimals = Number(A.decodeArgs(['uint8'], raw)[0]);
+      } catch (e) {
+        out.tokenError = formatSafeRpcError(e);
+      }
+    }
+    if (!out.tokenError) {
+      try {
+        const raw = await rpc.ethCall(tokenAddress, A.encodeCall(CH.TOKEN_ABI.symbol, []));
+        const symbol = A.decodeArgs(['string'], raw)[0];
+        if (!/^[\x20-\x7e]{1,32}$/.test(symbol)) throw new PreflightRpcError('unknown');
+        out.tokenSymbol = symbol;
+      } catch (e) {
+        out.tokenError = formatSafeRpcError(e);
+      }
     }
   }
+
   if (o.deployer) {
     try {
       out.deployerBalanceWei = (await rpc.balance(o.deployer)).toString();
     } catch (e) {
       out.balanceError = formatSafeRpcError(e);
+    }
+    if (o.creationData) {
+      try {
+        const gasPrice = await rpc.gasPrice();
+        const estimate = await rpc.estimateGas({ from: o.deployer, data: o.creationData });
+        const limit = estimate + estimate / 5n;
+        out.gasPriceWei = gasPrice.toString();
+        out.creationEstimateGas = estimate.toString();
+        out.creationGasLimit = limit.toString();
+        out.creationMaxFeeWei = (limit * gasPrice).toString();
+      } catch (e) {
+        out.creationGasError = formatSafeRpcError(e);
+      }
     }
   }
   return out;
@@ -572,6 +649,21 @@ export async function runPreflight(opts) {
   if (cast.ok) push('cast', 'PASS', cast.version);
   else push('cast', 'WARN', cast.reason + ' (only needed for manual ABI lookups)');
 
+  let creationArtifact = null;
+  if (forge.ok) {
+    creationArtifact = buildCreationArtifact(cwd, o.spawn);
+    if (creationArtifact.ok) {
+      push('artifact', 'PASS', 'creation artifact compiled (' + creationArtifact.bytes + ' bytes)');
+    } else {
+      push('artifact', 'FAIL', creationArtifact.reason, 'run node scripts/compile.mjs and fix the contract build first');
+    }
+  } else {
+    push('artifact', 'SKIP', 'forge unavailable, creation artifact not built');
+  }
+  const creationData = creationArtifact && creationArtifact.ok && tokenProbeAddress
+    ? creationDataHex(creationArtifact.bytecode, tokenProbeAddress)
+    : null;
+
   // -- network -------------------------------------------------------------------
   const configuredRpcUrl = merged.QDAY_RPC_URL || CH.NETWORK.rpcUrl;
   const displayRpcUrl = sanitizeRpcUrl(configuredRpcUrl);
@@ -580,12 +672,16 @@ export async function runPreflight(opts) {
     push('rpc-block', 'SKIP', 'offline mode');
     push('token', 'SKIP', 'offline mode');
     push('balance', 'SKIP', 'offline mode');
+    push('deploy-gas', 'SKIP', 'offline mode');
   } else {
     const net = await probeNetwork(configuredRpcUrl, {
       fetchImpl: o.fetchImpl,
       timeoutMs: o.timeoutMs,
       deployer: key.ok ? key.deployer : null,
-      tokenAddress: tokenProbeAddress
+      tokenAddress: tokenProbeAddress,
+      creationData,
+      blockPollMs: o.blockPollMs,
+      blockPollAttempts: o.blockPollAttempts
     });
     if (!net.reachable) {
       push('rpc-chain', 'FAIL', net.error + ' at ' + displayRpcUrl,
@@ -593,6 +689,7 @@ export async function runPreflight(opts) {
       push('rpc-block', 'SKIP', 'RPC unreachable');
       push('token', 'SKIP', 'RPC unreachable');
       push('balance', 'SKIP', 'RPC unreachable');
+      push('deploy-gas', 'SKIP', 'RPC unreachable');
     } else {
       if (net.chainId === CH.NETWORK.chainId) {
         push('rpc-chain', 'PASS', 'eth_chainId ' + CH.NETWORK.chainIdHex +
@@ -602,19 +699,29 @@ export async function runPreflight(opts) {
           ' (' + CH.NETWORK.chainIdHex + '), RPC returned ' + net.chainId,
           'point QDAY_RPC_URL at ' + CH.NETWORK.rpcUrl);
       }
-      if (typeof net.blockNumber === 'number' && net.blockNumber > 0) {
-        push('rpc-block', 'PASS', 'eth_blockNumber ' + net.blockNumber);
+      if (net.blockAdvanced === true) {
+        push('rpc-block', 'PASS', 'eth_blockNumber advanced ' + net.blockNumberStart + ' -> ' + net.blockNumber);
       } else {
-        push('rpc-block', 'FAIL', net.blockError || 'no block number returned');
+        push('rpc-block', 'FAIL', net.blockError || 'no advancing block number returned');
       }
+      const officialToken = tokenAddr.toLowerCase() === CH.TUSD8.address.toLowerCase();
       if (net.tokenSkipped) {
         push('token', 'SKIP', 'invalid QDAY_TUSD8 override, token probe skipped');
-      } else if (net.tusd8Decimals === CH.TUSD8.decimals) {
-        const label = tokenAddr.toLowerCase() === CH.TUSD8.address.toLowerCase() ? 'tUSD8 ' : 'token ';
-        push('token', 'PASS', label + tokenAddr + ' decimals() == ' + CH.TUSD8.decimals);
+      } else if (net.tusd8Decimals !== undefined && net.tusd8Decimals !== CH.TUSD8.decimals) {
+        push('token', 'FAIL', 'token ' + tokenAddr + ' decimals() read ' + net.tusd8Decimals + ', expected ' + CH.TUSD8.decimals);
+      } else if (net.tokenError) {
+        push('token', 'FAIL', net.tokenError);
+      } else if (net.tusd8Decimals !== CH.TUSD8.decimals) {
+        push('token', 'FAIL', 'token ' + tokenAddr + ' decimals() read ' + net.tusd8Decimals + ', expected ' + CH.TUSD8.decimals);
+      } else if (net.tokenSymbol !== CH.TUSD8.symbol) {
+        push('token', 'FAIL', 'token ' + tokenAddr + ' symbol() read ' + net.tokenSymbol + ', expected ' + CH.TUSD8.symbol);
+      } else if (!net.tokenHasCode) {
+        push('token', 'FAIL', 'token ' + tokenAddr + ' has no contract code');
+      } else if (!officialToken) {
+        push('token', 'FAIL', 'QDAY_TUSD8 override ' + tokenAddr + ' is not the official contest tUSD8 token',
+          'unset QDAY_TUSD8 for the contest deployment so the constructor uses ' + CH.TUSD8.address);
       } else {
-        push('token', 'FAIL', net.tusd8Error ||
-          ('token ' + tokenAddr + ' decimals() read ' + net.tusd8Decimals + ', expected ' + CH.TUSD8.decimals));
+        push('token', 'PASS', 'official tUSD8 contract code, symbol() and decimals() verified at ' + tokenAddr);
       }
       if (!key.ok) {
         push('balance', 'SKIP', 'no valid deployer key');
@@ -626,6 +733,28 @@ export async function runPreflight(opts) {
       } else {
         push('balance', 'FAIL', 'deployer ' + key.deployer + ' has zero gas',
           'fund it from ' + CH.NETWORK.faucetUrl);
+      }
+      if (!key.ok) {
+        push('deploy-gas', 'SKIP', 'no valid deployer key');
+      } else if (!creationData) {
+        push('deploy-gas', 'SKIP', 'creation artifact or token input unavailable');
+      } else if (net.creationGasError) {
+        push('deploy-gas', 'FAIL', 'creation gas estimation failed: ' + net.creationGasError,
+          'fix the RPC or contract input; preflight never substitutes a guessed gas limit');
+      } else if (!net.creationMaxFeeWei || net.deployerBalanceWei === undefined) {
+        push('deploy-gas', 'SKIP', 'creation fee or balance probe unavailable');
+      } else {
+        const needed = BigInt(net.creationMaxFeeWei);
+        const held = BigInt(net.deployerBalanceWei);
+        const feeText = CH.formatTokenUnits(needed, 18) + ' tQDAY';
+        if (held < needed) {
+          push('deploy-gas', 'FAIL', 'estimated creation fee cap ' + feeText + ' exceeds deployer balance by ' +
+            CH.formatTokenUnits(needed - held, 18) + ' tQDAY',
+          'fund the deployer from ' + CH.NETWORK.faucetUrl + ' before deploying');
+        } else {
+          push('deploy-gas', 'PASS', 'creation estimate ' + net.creationEstimateGas +
+            ' gas, buffered fee cap ' + feeText + ' covered at the current gas price');
+        }
       }
     }
   }

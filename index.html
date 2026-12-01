@@ -348,7 +348,7 @@ if (window.fetch) {
       <h2>Adversarial attack playground</h2>
     </div>
     <div class="btn-row">
-      <button class="btn btn-primary sm" id="btn-attacks-all" type="button">Run all six attacks</button>
+      <button class="btn btn-primary sm" id="btn-attacks-all" type="button">Run five defense checks plus the toy illustration</button>
       <span class="net-status" id="attacks-status">idle</span>
     </div>
     <div class="attack-grid" id="attack-grid">
@@ -385,11 +385,11 @@ if (window.fetch) {
         </div>
       </article>
       <article class="atk-card" data-attack="shor-drain">
-        <div class="atk-head"><h3>Shor drain vs commit protection</h3><span class="verdict" data-verdict>pending</span></div>
+        <div class="atk-head"><h3>Toy discrete-log drain and commitment binding</h3><span class="verdict" data-verdict>pending</span></div>
         <ol class="atk-steps"></ol>
         <div class="atk-foot">
           <button class="btn btn-ghost sm" data-run-attack="shor-drain" type="button">Run attack</button>
-          <span class="atk-def">no public key on chain, hiding commitment</span>
+          <span class="atk-def">toy DLP illustration; commitment binds visible payment fields</span>
         </div>
       </article>
       <article class="atk-card" data-attack="limit-bypass">
@@ -401,7 +401,7 @@ if (window.fetch) {
         </div>
       </article>
     </div>
-    <p class="panel-note">Contract paths run through the same PayGuardSim the anvil suite proves against real EVM bytecode; signature paths run through the in page keccak based Lamport, WOTS and merkle constructions. Every verdict here is computed live.</p>
+    <p class="panel-note">Contract paths run through PayGuardSim, a policy-path mirror with a simplified token ledger; signature paths run through the in page keccak based Lamport, WOTS and merkle constructions. Every verdict here is computed live.</p>
   </section>
 
   <!-- ============ Scheme comparator ============ -->
@@ -480,6 +480,7 @@ if (window.fetch) {
     <div class="grid-2">
       <div class="net-card">
         <h3 class="form-title">Sign a verification receipt</h3>
+        <p class="form-hint">One-time in-memory signature demo. A pass means the digest or demo signature matches the supplied root; it is not issuer identity or on-chain payment evidence.</p>
         <div class="form-row">
           <label>Receipt payload (JSON)
             <textarea id="rcpt-payload" rows="5" spellcheck="false"></textarea>
@@ -522,7 +523,7 @@ if (window.fetch) {
           <code class="hash-value" id="bookmark-out">-</code>
         </div>
         <h3 class="form-title">In page self tests</h3>
-        <p class="form-hint">Runs the whole battery: FIPS 180-4 SHA-256 vectors, keccak vectors, Lamport and WOTS round trips, merkle proofs, wallet guards, all six attacks, receipts, bookmark codec and the simulator.</p>
+        <p class="form-hint">Runs the whole battery: FIPS 180-4 SHA-256 vectors, keccak vectors, Lamport and WOTS round trips, merkle proofs, wallet guards, five defense checks plus the toy illustration, receipts, bookmark codec and the simulator.</p>
         <div class="btn-row">
           <button class="btn btn-primary sm" id="btn-selftest" type="button">Run self tests</button>
           <span class="net-status" id="selftest-status">idle</span>
@@ -618,7 +619,7 @@ if (window.fetch) {
         <ul class="doc-list">
           <li>Scoped operator sessions bound agent spend to caps and expiry.</li>
           <li>Every state change emits an audit event for explorer verification.</li>
-          <li>Checks-effects-interactions ordering, a reentrancy lock and exact balance deltas guard the token flows.</li>
+          <li>Checks-effects-interactions ordering and a reentrancy lock guard token flows, with exact balance deltas for funding in the intended ERC-20 token.</li>
           <li>The commitment binds chain id, contract, session, payer, recipient, amount, score, attestation and deadline.</li>
         </ul>
       </div>

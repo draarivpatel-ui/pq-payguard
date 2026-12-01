@@ -36,7 +36,7 @@ import { spawn, execFileSync, execFile } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, linkSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -59,9 +59,28 @@ const SR = 24000;
 const LEAD = 0.6, GAP_SENT = 0.3, GAP_PARA = 0.75, TAIL = 1.0;
 const FPS = 30, W = 1920, H = 1080;
 
-const work = process.env.PQPAYGUARD_DEMO_TMP || mkdtempSync(join(tmpdir(), 'pqpayguard-demo-'));
-mkdirSync(work, { recursive: true });
-process.on('exit', () => rmSync(work, { recursive: true, force: true }));
+export function createScratchDir(parent) {
+  const base = parent || tmpdir();
+  mkdirSync(base, { recursive: true });
+  return mkdtempSync(join(base, 'pqpayguard-demo-'));
+}
+
+export function cleanupScratchDir(dir) {
+  if (!dir || !dir.includes('pqpayguard-demo-')) {
+    throw new Error('refusing to remove a non-scratch directory');
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
+let work = null;
+function scratch() {
+  if (!work) {
+    work = createScratchDir(process.env.PQPAYGUARD_DEMO_TMP);
+    const owned = work;
+    process.on('exit', () => cleanupScratchDir(owned));
+  }
+  return work;
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -85,7 +104,7 @@ async function afDuration(file) {
 
 async function synth() {
   const paras = parseNarration(readFileSync(NARRATION_TXT, 'utf8'));
-  const cache = process.env.PQPAYGUARD_TTS_CACHE || join(work, 'tts');
+  const cache = process.env.PQPAYGUARD_TTS_CACHE || join(scratch(), 'tts');
   mkdirSync(cache, { recursive: true });
   const units = [];
   for (let p = 0; p < paras.length; p++)
@@ -96,7 +115,7 @@ async function synth() {
   // model-rate src.wav already sits in the cache.
   const missing = units.filter((u) => !existsSync(join(cache, `${u.id}.wav`)) && !existsSync(join(cache, `${u.id}.src.wav`)));
   if (missing.length) {
-    const job = join(work, 'omnivoice-job.json');
+    const job = join(scratch(), 'omnivoice-job.json');
     writeFileSync(job, JSON.stringify({ seed: OMNI_SEED, units: missing.map((u) => ({ id: u.id, text: u.text, out: join(cache, `${u.id}.src.wav`) })) }, null, 1) + '\n');
     execFileSync('nice', ['-n', '15', OMNI_PY, OMNI_HELPER, job], { stdio: 'inherit' });
   }
@@ -223,8 +242,8 @@ async function capture() {
   const url = `http://127.0.0.1:${server.port}/`;
   const allowedOrigin = new URL(url).origin;
   const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  const profile = join(work, 'chrome-profile');
-  const framesDir = join(work, 'frames');
+  const profile = join(scratch(), 'chrome-profile');
+  const framesDir = join(scratch(), 'frames');
   mkdirSync(profile, { recursive: true });
   mkdirSync(framesDir, { recursive: true });
 
@@ -447,17 +466,23 @@ async function check() {
 
 // ---------- main ------------------------------------------------------------
 
-const cmd = process.argv[2];
-try {
-  if (cmd === 'synth') await synth();
-  else if (cmd === 'capture') await capture();
-  else if (cmd === 'check') await check();
-  else if (cmd === 'all') { await synth(); await capture(); }
-  else {
-    console.log('usage: node scripts/record-demo.mjs synth|capture|check|all');
-    process.exit(2);
+async function main() {
+  const cmd = process.argv[2];
+  try {
+    if (cmd === 'synth') await synth();
+    else if (cmd === 'capture') await capture();
+    else if (cmd === 'check') await check();
+    else if (cmd === 'all') { await synth(); await capture(); }
+    else {
+      console.log('usage: node scripts/record-demo.mjs synth|capture|check|all');
+      process.exit(2);
+    }
+  } catch (e) {
+    console.error(e.message || e);
+    process.exit(1);
   }
-} catch (e) {
-  console.error(e.message || e);
-  process.exit(1);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main();
 }
